@@ -116,6 +116,7 @@ struct CrustApp {
     processed_tex: Option<egui::TextureHandle>,
 
     canvas: CanvasState,
+    confirm_clear: bool,
     last_pixel_peep: bool,
     busy: bool,
     progress: Option<(usize, usize, String)>,
@@ -149,6 +150,7 @@ impl CrustApp {
             current_report: None,
             processed_tex: None,
             canvas: CanvasState::default(),
+            confirm_clear: false,
             last_pixel_peep: false,
             busy: false,
             progress: None,
@@ -176,7 +178,25 @@ impl CrustApp {
         self.current_report = None;
         self.processed_tex = None;
         self.canvas.reset_view();
+        self.confirm_clear = false;
         self.status_message = label;
+    }
+
+    fn clear_image(&mut self, ctx: &egui::Context) {
+        self.original_img = None;
+        self.original_report = None;
+        self.original_tex = None;
+        self.lifecycle_run = None;
+        self.scrub_stage = 0;
+        self.route_run = None;
+        self.route_scrub_hop = 0;
+        self.current_frame = None;
+        self.current_report = None;
+        self.processed_tex = None;
+        self.canvas.reset_view();
+        self.progress = None;
+        self.status_message = "Image cleared".to_string();
+        ctx.request_repaint();
     }
 
     fn load_image_from_path(&mut self, ctx: &egui::Context, path: PathBuf) {
@@ -596,6 +616,19 @@ impl eframe::App for CrustApp {
                 if ui.button("Reset Zoom").clicked() {
                     self.canvas.reset_view();
                 }
+                if ui
+                    .add_enabled(
+                        self.original_img.is_some() && !self.busy,
+                        egui::Button::new(
+                            egui::RichText::new("Clear")
+                                .color(egui::Color32::from_rgb(255, 128, 118)),
+                        ),
+                    )
+                    .on_hover_text("Remove the loaded image and all generated results")
+                    .clicked()
+                {
+                    self.confirm_clear = true;
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(&self.status_message).small().weak());
@@ -749,6 +782,34 @@ impl eframe::App for CrustApp {
             self.canvas
                 .draw(ui, self.original_tex.as_ref(), self.processed_tex.as_ref());
         });
+
+        if self.confirm_clear {
+            let modal = egui::Modal::new(egui::Id::new("clear_image_modal")).show(ctx, |ui| {
+                ui.set_min_width(340.0);
+                ui.heading("Clear image?");
+                ui.add_space(6.0);
+                ui.label("This discards the loaded image and every generated stage.");
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_clear = false;
+                    }
+                    if ui
+                        .add(egui::Button::new(
+                            egui::RichText::new("Clear image")
+                                .color(egui::Color32::from_rgb(255, 128, 118)),
+                        ))
+                        .clicked()
+                    {
+                        self.clear_image(ctx);
+                        self.confirm_clear = false;
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.confirm_clear = false;
+            }
+        }
     }
 }
 

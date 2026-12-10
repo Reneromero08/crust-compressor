@@ -2,6 +2,21 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [1.4.0] - 2026-12-10
+
+### Added
+- **Clear Image:** a Clear button next to Reset Zoom, with a blocking "Clear image?"
+  confirmation modal. Cancel, Esc, or clicking the backdrop aborts; confirming wipes the
+  source image, lifecycle/route runs, current frame, textures, scrubbers and telemetry.
+- **Divider cursor:** hovering the Split Compare divider shows a horizontal-resize cursor.
+
+### Fixed
+- **Split Compare drag panned the image:** drag mode is now latched on press. Starting
+  within 26 px of the divider adjusts only the split ratio for the entire drag, including
+  at the edges or when the pointer slips off the line. Starting anywhere else still pans.
+
+---
+
 ## [1.3.1] - 2026-12-10
 
 ### Fixed

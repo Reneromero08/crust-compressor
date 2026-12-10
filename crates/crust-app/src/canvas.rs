@@ -7,6 +7,7 @@ pub struct CanvasState {
     pub split_ratio: f32,
     pub pixel_peep: bool,
     pub show_dct_grid: bool,
+    dragging_split: bool,
 }
 
 impl Default for CanvasState {
@@ -18,6 +19,7 @@ impl Default for CanvasState {
             split_ratio: 0.5,
             pixel_peep: false,
             show_dct_grid: false,
+            dragging_split: false,
         }
     }
 }
@@ -27,6 +29,7 @@ impl CanvasState {
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.split_ratio = 0.5;
+        self.dragging_split = false;
     }
 
     pub fn draw(
@@ -74,22 +77,41 @@ impl CanvasState {
         let img_rect = Rect::from_center_size(img_center, scaled_size);
 
         let divider_x = img_rect.left() + img_rect.width() * self.split_ratio;
-        let dragging_divider = self.split_compare
-            && original_tex.is_some()
-            && processed_tex.is_some()
-            && img_rect.width() > 1.0
-            && response.dragged()
+        let can_split = self.split_compare && original_tex.is_some() && processed_tex.is_some();
+        let near_divider = can_split
             && response
-                .interact_pointer_pos()
-                .map(|p| (p.x - divider_x).abs() < 28.0)
+                .hover_pos()
+                .map(|p| (p.x - divider_x).abs() <= 26.0)
                 .unwrap_or(false);
 
-        if dragging_divider {
-            if let Some(pos) = response.interact_pointer_pos() {
-                self.split_ratio = ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.02, 0.98);
+        if near_divider || (self.dragging_split && response.dragged()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+
+        // Latch the drag mode on press. Previously this was re-evaluated every
+        // frame, so dragging the divider near an edge (or slipping off it) fell
+        // through to image panning and moved the canvas instead.
+        if response.drag_started() {
+            self.dragging_split = can_split
+                && response
+                    .interact_pointer_pos()
+                    .map(|p| (p.x - divider_x).abs() <= 26.0)
+                    .unwrap_or(false);
+        }
+
+        if response.dragged() {
+            if self.dragging_split {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    self.split_ratio =
+                        ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.02, 0.98);
+                }
+            } else {
+                self.pan += response.drag_delta();
             }
-        } else if response.dragged() {
-            self.pan += response.drag_delta();
+        }
+
+        if response.drag_stopped() {
+            self.dragging_split = false;
         }
 
         let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
