@@ -133,6 +133,29 @@ fn analyze_progressive_q65_header_forensics() {
 }
 
 #[test]
+fn jpeg_roundtrip_non_mcu_aligned_colour_is_preserved() {
+    let src = build_synthetic_test_image();
+    let resized = resize_exact(&src, 500, 500, ResampleFilter::Lanczos).unwrap();
+
+    for (quality, progressive) in [(78u8, false), (65u8, true)] {
+        let frame =
+            roundtrip_jpeg(&resized, quality, progressive).expect("encode non-MCU-aligned JPEG");
+        let mad: f64 = resized
+            .as_raw()
+            .iter()
+            .zip(frame.rgb.as_raw().iter())
+            .map(|(a, b)| a.abs_diff(*b) as f64)
+            .sum::<f64>()
+            / resized.as_raw().len() as f64;
+        assert!(
+            mad < 6.0,
+            "JPEG round-trip corrupted colour at q{quality} progressive={progressive} \
+             (mean abs diff {mad:.2})"
+        );
+    }
+}
+
+#[test]
 fn custom_route_with_webp_avif_dpr_letterbox_and_watermark_crop() {
     let src = build_synthetic_test_image();
     let small = resize_exact(&src, 320, 320, ResampleFilter::Lanczos).unwrap();

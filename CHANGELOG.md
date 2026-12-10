@@ -2,6 +2,22 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [1.3.1] - 2026-12-10
+
+### Fixed
+- **JPEG Round-Trip Colour Corruption:** `jpeg-encoder`'s optimized-Huffman path
+  emits one scan per component instead of a single interleaved scan. The
+  `image`/zune-jpeg decoder used by `roundtrip_jpeg` read only the first scan, so
+  3-component images turned into green stripes after the second generation. The
+  encoder now emits interleaved scans, keeping every exported JPEG readable by all
+  decoders.
+
+### Tests
+- Added `jpeg_roundtrip_non_mcu_aligned_colour_is_preserved`: 500×500 (non-MCU-aligned)
+  baseline q78 and progressive q65 round-trips must stay within mean RGB error 6.
+
+---
+
 ## [1.3.0] - 2026-12-10
 
 ### Added

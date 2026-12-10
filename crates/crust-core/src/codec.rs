@@ -249,7 +249,11 @@ pub fn roundtrip_jpeg(img: &RgbImage, quality: u8, progressive: bool) -> Result<
     let mut encoder = JpegEncoder::new(&mut bytes, q);
     encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
     encoder.set_progressive(progressive);
-    encoder.set_optimized_huffman_tables(true);
+    // `jpeg-encoder` emits one scan per component when optimized Huffman tables
+    // are enabled. Many decoders (including the `image` crate used here) only
+    // decode the first scan, which corrupts 3-component images into green
+    // stripes. Keep interleaved scans so every decoder sees correct colour.
+    encoder.set_optimized_huffman_tables(false);
     encoder
         .encode(img.as_raw(), w as u16, h as u16, ColorType::Rgb)
         .context("failed to encode JPEG")?;
