@@ -1,0 +1,25 @@
+[package]
+name = "crust-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+avif-decode.workspace = true
+fast_image_resize.workspace = true
+gif.workspace = true
+image.workspace = true
+jpeg-encoder.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+ravif.workspace = true
+rgb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ssimulacra2.workspace = true
+webp.workspace = true
+
+[[test]]
+name = "forensic_regression"
+path = "../../tests/forensic_regression.rs"

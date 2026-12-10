@@ -1,0 +1,286 @@
+use crate::analyze::ForensicReport;
+use crate::codec::roundtrip_jpeg;
+use crate::lifecycle::{LifecycleRun, Surface};
+use crate::resample::{resize_cap_long_edge, ResampleFilter};
+use crate::route::RouteRun;
+use anyhow::{Context, Result};
+use image::{Rgb, RgbImage};
+use serde::Serialize;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Serialize)]
+struct ManifestStage {
+    index: usize,
+    date: String,
+    platform: String,
+    filename: String,
+    nominal_quality: u8,
+    effective_quality: u8,
+    progressive: bool,
+    report: ForensicReport,
+}
+
+#[derive(Debug, Serialize)]
+struct ExportManifest {
+    seed: u64,
+    surface: Surface,
+    source: ForensicReport,
+    stages: Vec<ManifestStage>,
+}
+
+#[derive(Debug, Serialize)]
+struct ManifestRouteHop {
+    hop_index: usize,
+    profile_id: String,
+    label: String,
+    filename: String,
+    format: String,
+    effective_quality: u8,
+    progressive: bool,
+    report: ForensicReport,
+}
+
+#[derive(Debug, Serialize)]
+struct RouteExportManifest {
+    seed: u64,
+    source: ForensicReport,
+    hops: Vec<ManifestRouteHop>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportSummary {
+    pub out_dir: PathBuf,
+    pub timeline_dir: PathBuf,
+    pub manifest_path: PathBuf,
+    pub contact_sheet_path: PathBuf,
+    pub decay_gif_path: PathBuf,
+    pub final_output_path: PathBuf,
+}
+
+/// Export a complete lifecycle bundle:
+/// - `timeline/01_2006-11-14_imageshack_q82.jpg` ...
+/// - `manifest.json`
+/// - `contact_sheet.jpg` (4x4 grid with dark padding)
+/// - `decay.gif` (animated flipbook at 600ms/frame, looping)
+/// - `meme_lifecycle_final.jpg`
+pub fn export_lifecycle_bundle(
+    out_dir: &Path,
+    source_report: &ForensicReport,
+    run: &LifecycleRun,
+) -> Result<ExportSummary> {
+    anyhow::ensure!(
+        !run.stages.is_empty(),
+        "cannot export an empty lifecycle run"
+    );
+
+    let timeline_dir = out_dir.join("timeline");
+    fs::create_dir_all(&timeline_dir).context("failed to create output timeline directory")?;
+
+    let mut manifest_stages = Vec::with_capacity(run.stages.len());
+    let mut frames: Vec<&RgbImage> = Vec::with_capacity(run.stages.len());
+
+    for stage in &run.stages {
+        let filename = format!(
+            "{:02}_{}_{}_q{}.jpg",
+            stage.index, stage.date, stage.slug, stage.effective_quality
+        );
+        let path = timeline_dir.join(&filename);
+        fs::write(&path, &stage.frame.bytes)
+            .with_context(|| format!("failed to write stage file {}", path.display()))?;
+
+        manifest_stages.push(ManifestStage {
+            index: stage.index,
+            date: stage.date.clone(),
+            platform: stage.platform.clone(),
+            filename: format!("timeline/{}", filename),
+            nominal_quality: stage.nominal_quality,
+            effective_quality: stage.effective_quality,
+            progressive: stage.progressive,
+            report: stage.report.clone(),
+        });
+        frames.push(&stage.frame.rgb);
+    }
+
+    let final_output_path = out_dir.join("meme_lifecycle_final.jpg");
+    fs::write(&final_output_path, &run.final_stage().frame.bytes)
+        .context("failed to write meme_lifecycle_final.jpg")?;
+
+    let manifest = ExportManifest {
+        seed: run.seed,
+        surface: run.surface,
+        source: source_report.clone(),
+        stages: manifest_stages,
+    };
+    let manifest_path = out_dir.join("manifest.json");
+    let manifest_json = serde_json::to_string_pretty(&manifest)?;
+    fs::write(&manifest_path, manifest_json).context("failed to write manifest.json")?;
+
+    let contact_sheet_path = out_dir.join("contact_sheet.jpg");
+    write_contact_sheet_frames(&contact_sheet_path, &frames)?;
+
+    let decay_gif_path = out_dir.join("decay.gif");
+    write_decay_gif_frames(&decay_gif_path, &frames)?;
+
+    Ok(ExportSummary {
+        out_dir: out_dir.to_path_buf(),
+        timeline_dir,
+        manifest_path,
+        contact_sheet_path,
+        decay_gif_path,
+        final_output_path,
+    })
+}
+
+/// Export a complete custom route bundle:
+/// - `timeline/01_<profile_id>_q<q>.<ext>` ...
+/// - `manifest.json`
+/// - `contact_sheet.jpg`
+/// - `decay.gif`
+/// - `route_final.<ext>`
+pub fn export_route_bundle(
+    out_dir: &Path,
+    source_report: &ForensicReport,
+    run: &RouteRun,
+) -> Result<ExportSummary> {
+    anyhow::ensure!(!run.hops.is_empty(), "cannot export an empty route run");
+
+    let timeline_dir = out_dir.join("timeline");
+    fs::create_dir_all(&timeline_dir).context("failed to create output timeline directory")?;
+
+    let mut manifest_hops = Vec::with_capacity(run.hops.len());
+    let mut frames: Vec<&RgbImage> = Vec::with_capacity(run.hops.len());
+
+    for hop in &run.hops {
+        let ext = hop.frame.format.extension();
+        let filename = format!(
+            "{:02}_{}_q{}.{}",
+            hop.hop_index, hop.profile_id, hop.frame.quality, ext
+        );
+        let path = timeline_dir.join(&filename);
+        fs::write(&path, &hop.frame.bytes)
+            .with_context(|| format!("failed to write hop file {}", path.display()))?;
+
+        manifest_hops.push(ManifestRouteHop {
+            hop_index: hop.hop_index,
+            profile_id: hop.profile_id.clone(),
+            label: hop.label.clone(),
+            filename: format!("timeline/{}", filename),
+            format: ext.to_string(),
+            effective_quality: hop.frame.quality,
+            progressive: hop.frame.progressive,
+            report: hop.report.clone(),
+        });
+        frames.push(&hop.frame.rgb);
+    }
+
+    let final_hop = run.final_hop();
+    let final_ext = final_hop.frame.format.extension();
+    let final_output_path = out_dir.join(format!("route_final.{}", final_ext));
+    fs::write(&final_output_path, &final_hop.frame.bytes)
+        .with_context(|| format!("failed to write {}", final_output_path.display()))?;
+
+    let manifest = RouteExportManifest {
+        seed: run.seed,
+        source: source_report.clone(),
+        hops: manifest_hops,
+    };
+    let manifest_path = out_dir.join("manifest.json");
+    let manifest_json = serde_json::to_string_pretty(&manifest)?;
+    fs::write(&manifest_path, manifest_json).context("failed to write manifest.json")?;
+
+    let contact_sheet_path = out_dir.join("contact_sheet.jpg");
+    write_contact_sheet_frames(&contact_sheet_path, &frames)?;
+
+    let decay_gif_path = out_dir.join("decay.gif");
+    write_decay_gif_frames(&decay_gif_path, &frames)?;
+
+    Ok(ExportSummary {
+        out_dir: out_dir.to_path_buf(),
+        timeline_dir,
+        manifest_path,
+        contact_sheet_path,
+        decay_gif_path,
+        final_output_path,
+    })
+}
+
+fn write_contact_sheet_frames(path: &Path, frames: &[&RgbImage]) -> Result<()> {
+    let cols = 4u32.min(frames.len().max(1) as u32);
+    let rows = (frames.len() as u32).div_ceil(cols).max(1);
+    let cell = 240u32;
+    let pad = 12u32;
+    let sheet_w = cols * cell + (cols + 1) * pad;
+    let sheet_h = rows * cell + (rows + 1) * pad;
+
+    let bg = Rgb([18u8, 18, 22]);
+    let mut canvas = RgbImage::from_pixel(sheet_w, sheet_h, bg);
+
+    for (i, frame) in frames.iter().enumerate() {
+        let col = (i as u32) % cols;
+        let row = (i as u32) / cols;
+        let thumb = resize_cap_long_edge(frame, cell, ResampleFilter::Lanczos, true)?;
+        let (tw, th) = thumb.dimensions();
+        let ox = pad + col * (cell + pad) + (cell.saturating_sub(tw)) / 2;
+        let oy = pad + row * (cell + pad) + (cell.saturating_sub(th)) / 2;
+
+        for (x, y, p) in thumb.enumerate_pixels() {
+            if ox + x < sheet_w && oy + y < sheet_h {
+                canvas.put_pixel(ox + x, oy + y, *p);
+            }
+        }
+    }
+
+    let encoded = roundtrip_jpeg(&canvas, 88, true)?;
+    fs::write(path, &encoded.bytes).context("failed to write contact_sheet.jpg")?;
+    Ok(())
+}
+
+fn write_decay_gif_frames(path: &Path, frames: &[&RgbImage]) -> Result<()> {
+    let Some(first_frame) = frames.first() else {
+        return Ok(());
+    };
+    let canvas_max = 420u32;
+    let first = resize_cap_long_edge(first_frame, canvas_max, ResampleFilter::Lanczos, false)?;
+    let (gw, gh) = (first.width().max(1), first.height().max(1));
+    let gw16 = gw as u16;
+    let gh16 = gh as u16;
+
+    let mut file = File::create(path).context("failed to create decay.gif")?;
+    let mut encoder = gif::Encoder::new(&mut file, gw16, gh16, &[])
+        .context("failed to initialize GIF encoder")?;
+    encoder
+        .set_repeat(gif::Repeat::Infinite)
+        .context("failed to set GIF repeat")?;
+
+    for frame_img in frames {
+        let fitted = fit_into_box(frame_img, gw, gh)?;
+        let raw = fitted.into_raw();
+        let mut frame = gif::Frame::from_rgb_speed(gw16, gh16, &raw, 10);
+        frame.delay = 60; // 60 * 10ms = 600ms
+        encoder
+            .write_frame(&frame)
+            .context("failed to write GIF frame")?;
+    }
+
+    Ok(())
+}
+
+fn fit_into_box(img: &RgbImage, target_w: u32, target_h: u32) -> Result<RgbImage> {
+    let (w, h) = img.dimensions();
+    if w == target_w && h == target_h {
+        return Ok(img.clone());
+    }
+    let scale = (target_w as f64 / w as f64).min(target_h as f64 / h as f64);
+    let nw = ((w as f64 * scale).round() as u32).clamp(1, target_w);
+    let nh = ((h as f64 * scale).round() as u32).clamp(1, target_h);
+    let resized = crate::resample::resize_exact(img, nw, nh, ResampleFilter::Bilinear)?;
+
+    let mut canvas = RgbImage::from_pixel(target_w, target_h, Rgb([14, 14, 16]));
+    let ox = (target_w - nw) / 2;
+    let oy = (target_h - nh) / 2;
+    for (x, y, p) in resized.enumerate_pixels() {
+        canvas.put_pixel(ox + x, oy + y, *p);
+    }
+    Ok(canvas)
+}

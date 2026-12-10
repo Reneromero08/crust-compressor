@@ -1,0 +1,21 @@
+[package]
+name = "crust-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Optional fallback for minimal Linux setups without xdg-desktop-portal (requires libgtk-3-dev)
+gtk3 = ["rfd/gtk3"]
+
+[dependencies]
+anyhow.workspace = true
+arboard.workspace = true
+crust-core = { path = "../crust-core" }
+eframe.workspace = true
+egui.workspace = true
+image.workspace = true
+rand.workspace = true
+rfd.workspace = true
+serde_json.workspace = true

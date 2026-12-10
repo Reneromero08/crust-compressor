@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to `crust-compressor` are documented in this file.
+
+## [1.3.0] - 2026-12-10
+
+### Added
+- **Route Bundle Export (Core, CLI & GUI):** Added `export_route_bundle` in `crust-core` writing `timeline/`, `manifest.json`, `contact_sheet.jpg`, `decay.gif`, and `route_final.<ext>`. Wired into `crust route --bundle` and the desktop studio's **Export Bundle…** button in Custom Route mode.
+- **Copy Final to Clipboard (`Ctrl/Cmd+C`):** Added a **Copy Final** button and `Ctrl/Cmd+C` shortcut in `crust-app` to copy the current degraded frame directly to the system clipboard.
+- **Batch CLI Mode:** `crust life`, `crust route`, and `crust fry` now accept multiple input files or directories and automatically fan out outputs into `--out`.
+- **Desktop App Icon & `LICENSE`:** Added a programmatic 64×64 8×8-DCT window icon for `crust-app`, added an MIT `LICENSE` file (included in release archives), and added `cargo fmt --all -- --check` to `.github/workflows/ci.yml`.
+
+### Fixed
+- **Transparent Image Alpha Compositing:** `decode_image_bytes` (PNG/WebP/GIF/AVIF RGBA) and clipboard paste now alpha-composite transparent pixels over a white matte instead of dropping alpha raw (preventing black backgrounds or RGB fringe artifacts on transparent stickers/PNGs).
+- **Windows Release Console Window:** Added `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` to `crust-app` so release builds on Windows launch cleanly without a background terminal window.
+- **AVIF vs. HEIC `ftyp` Brand Detection:** Tightened ISO BMFF `ftyp` parsing in `codec.rs` to inspect major + compatible brands for `avif`/`avis`/`MA1B`/`MA1A`, returning a clear error message for unsupported iPhone HEIC/HEIF (`heic`/`mif1`) files instead of misrouting them to the AVIF decoder.
+
+### Tests
+- Added integration tests for transparent PNG alpha flattening over white matte, HEIC `ftyp` error handling, and `export_route_bundle` artifact verification.
+
+---
+
+## [1.2.0] - 2026-12-10
+
+### Added
+- **EXIF Orientation Auto-Bake:** `decode_image_bytes` now reads EXIF orientation tags via `ImageDecoder::orientation()` and bakes upright rotation/flips before entering any pipeline (matching real-world phone upload behavior where platforms strip EXIF after rotating).
+- **BT.601 ↔ BT.709 Color-Matrix Mismatch:** Implemented `MatrixMismatch` (`Bt601AsBt709`, `Bt709AsBt601`) and `apply_matrix_mismatch` in `crust-core::color`, plus `video_bt601_as_bt709` and `video_bt709_as_bt601` platform profiles in `assets/platforms.json` (schema v3).
+- **JPEG / Codec Encoder Fingerprinting:** Extended `parse_jpeg_headers` to inspect `APP0` JFIF density/units, `APP13` Photoshop IRB markers, and `DQT` table-ID bitmasks. `ForensicReport::encoder_fingerprint` identifies Adobe Photoshop (`APP13`), Google `jpegli` (3 DQT tables), Windows GDI+ / MS Paint (96×96 DPI baseline), IJG / `libjpeg` (baseline/progressive), WebP, AVIF, and PNG — displayed in both `crust analyze` (`ENCODER` column) and the desktop GUI telemetry panel.
+- **Per-Stage Progress & Cooperative Cancellation:** Added `run_lifecycle_with_progress` and `run_route_with_progress` with `AtomicBool` cancellation hooks, live `egui::ProgressBar`, and a **Cancel** button in the desktop studio.
+- **Clipboard Paste & Keyboard Scrubbing:** Added `arboard` clipboard image paste (**Paste** button + `Ctrl/Cmd+V`) and `←` / `→` arrow-key stepping for the Lifecycle and Route scrubbers.
+- **Optional GTK3 Fallback:** Exposed `gtk3 = ["rfd/gtk3"]` feature on `crust-app` for Linux environments without `xdg-desktop-portal`.
+
+### Fixed
+- **macOS Intel Release Runner:** Updated `.github/workflows/release.yml` to build `x86_64-apple-darwin` on `macos-15-intel` instead of `macos-latest` (ARM64) so `nasm` / `rav1d` x86_64 assembly builds natively without cross-compilation failures, and included `CHANGELOG.md` in release archives.
+
+### Tests
+- Added unit and integration tests for BT.601↔BT.709 matrix mismatch math, matrix-mismatch route hops, encoder fingerprinting (Photoshop APP13, Windows GDI+ 96dpi, IJG progressive, WebP, AVIF), and cooperative cancellation.
+
+---
+
+## [1.1.0] - 2026-12-10
+
+### Added
+- **Pure-Rust AVIF Round-Trip:** Added real AV1/AVIF encode→decode (`ravif` + `avif-decode` with `rav1d`), `CodecFormat::Avif`, `roundtrip_avif`, and `avif_cdn` platform profile.
+- **Mobile DPR Viewport Scaling & Letterboxing:** Added `apply_dpr_scale` (`1.5×` / `3×` fractional resampling) and `apply_letterbox_aspect` (`9:19` black-bar phone viewport framing), plus `phone_screenshot_dpr3x` profile.
+- **Period-Adjusted Blockiness (6–16 px):** Extended `ForensicReport` with `peak_blockiness` and `peak_block_period` to detect stretched JPEG macroblock grids after Nearest/Bilinear rescaling.
+- **SSIMULACRA2 Perceptual Scoring:** Integrated `ssimulacra2` in `crust-core::analyze`, `crust analyze --ref`, and the desktop telemetry sidebar.
+- **Route Hop Scrubber & JSON Presets:** Added interactive hop-by-hop scrubbing in `crust-app` Custom Route mode, **Save JSON…** / **Load JSON…** route presets, and `crust route --preset <file.json>`.
+- **GitHub Actions CI & Releases:** Added `.github/workflows/ci.yml` (Linux/macOS/Windows clippy + test + build) and `.github/workflows/release.yml` (tagged multi-platform release binaries).
+
+### Fixed
+- Resolved `rfd` Linux `zbus` async runtime feature requirement (`xdg-portal` + `async-std` + `common-controls-v6`).
+- Eliminated all `cargo clippy --workspace --all-targets -- -D warnings` diagnostics.
+
+---
+
+## [1.0.0] - 2026-12-10
+
+### Added
+- Initial Rust workspace (`crust-core`, `crust-cli`, `crust-app`) implementing the full `crust-compressor` specification:
+  - Real JPEG 4:2:0 (baseline & progressive), lossy VP8 WebP (`libwebp-sys`), and PNG encode→decode round-trips.
+  - Exact 16-stage 2006–2024 internet lifecycle simulator (`Natural` 420 px / `Medium` 700 px q35) with seeded tolerance jitter, 1 px DCT grid slip, Display-P3 → sRGB ICC-strip matrix, localized 8 px macroblock corruption, and opt-in YCbCr floor-truncation drift.
+  - Composable platform route engine backed by `assets/platforms.json` and 3 multi-generation deep-fry presets (`classic`, `deepfried`, `lowres`).
+  - Forensic analyzer (JPEG DQT/SOF header parsing, `bpp`, `B/px`, Laplacian sharpness, 8 px blockiness).
+  - Full bundle exporter (`timeline/`, `manifest.json`, `contact_sheet.jpg`, `decay.gif`, `meme_lifecycle_final.jpg`).
+  - `crust` CLI and native dark-mode `eframe`/`egui` studio with split compare wipe, nearest-neighbor Pixel Peep zoom, and 8×8 DCT grid overlay.
