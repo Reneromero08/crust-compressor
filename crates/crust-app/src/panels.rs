@@ -1295,20 +1295,30 @@ pub fn draw_right_telemetry(
                 "Measures human-perceived fidelity against the original (100 = identical, 70 = visible loss, <40 = heavy generational crust).",
             );
 
-            if !source_only {
-                if let (Some(step_s), Some(cum_s)) = (cur.ssimulacra2, cumulative_ssim2) {
-                    if (step_s - cum_s).abs() > 0.05 {
-                        ui.label(
-                            RichText::new(format!(
-                                "Step {:.1} · Cumul {:.1}",
-                                step_s, cum_s
-                            ))
-                            .size(FS_SM)
-                            .color(TEXT_DIM),
+            let sub_text = if !source_only {
+                match (cur.ssimulacra2, cumulative_ssim2) {
+                    (Some(step_s), Some(cum_s)) if (step_s - cum_s).abs() > 0.05 => {
+                        format!("Step {:.1} · Cumul {:.1}", step_s, cum_s)
+                    }
+                    _ => String::new(),
+                }
+            } else {
+                String::new()
+            };
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 15.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if !sub_text.is_empty() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub_text).size(FS_SM).color(TEXT_DIM),
+                            )
+                            .truncate(),
                         );
                     }
-                }
-            }
+                },
+            );
 
             ui.add_space(6.0);
             if let Some(step) = draw_decay_sparkline(ui, history, display_ssim, hints_enabled) {
@@ -1323,28 +1333,31 @@ pub fn draw_right_telemetry(
             theme::section_label(ui, Some("02"), "Payload");
             ui.add_space(4.0);
 
+            three_col_header(ui, if baseline_label == "Original" { "Orig" } else { "Prev" });
             if source_only {
-                kv_row(
+                three_col_row(
                     ui,
-                    "Dimensions",
+                    "Dims",
                     &format!("{}×{}", orig.width, orig.height),
-                    TEXT,
+                    "—",
+                    TEXT_OFF,
                 );
-                kv_row(
+                three_col_row(
                     ui,
-                    "File Size",
+                    "Size",
                     &format!("{:.1} KB", orig.file_bytes as f64 / 1024.0),
-                    TEXT,
+                    "—",
+                    TEXT_OFF,
                 );
-                kv_row(ui, "Bits / px", &format!("{:.2} bpp", orig.bpp), TEXT_MID);
-                kv_row(
+                three_col_row(ui, "bpp", &format!("{:.2}", orig.bpp), "—", TEXT_OFF);
+                three_col_row(
                     ui,
-                    "Bytes / px",
-                    &format!("{:.2} B/px", orig.bytes_per_px),
-                    TEXT_MID,
+                    "B/px",
+                    &format!("{:.2}", orig.bytes_per_px),
+                    "—",
+                    TEXT_OFF,
                 );
             } else {
-                three_col_header(ui, if baseline_label == "Original" { "Orig" } else { "Prev" });
                 three_col_row(
                     ui,
                     "Dims",
@@ -1745,54 +1758,67 @@ fn draw_dqt_heatmap(
                 .color(TEXT_DIM),
             );
             ui.add_space(2.0);
-            if let Some((u, v, div, diff)) = hovered_cell {
-                let kind = if u == 0 && v == 0 { "DC" } else { "AC" };
-                ui.label(
-                    RichText::new(format!("{} ({},{})", kind, u, v))
-                        .size(FS_SM)
-                        .color(TEXT),
-                );
-                if delta_mode {
-                    ui.label(
-                        RichText::new(format!("div {} ({:+})", div, diff))
-                            .size(FS_SM)
-                            .color(DECAY_TEXT),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new(format!("div = {}", div))
-                            .size(FS_SM)
-                            .color(DECAY_TEXT),
-                    );
-                }
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("R-click / Shift erase")
-                        .size(9.5)
-                        .color(TEXT_OFF),
-                );
-            } else {
-                ui.label(
-                    RichText::new(format!("Mean = {}", mean))
-                        .size(FS_SM)
-                        .color(TEXT_MID),
-                );
-                ui.label(
-                    RichText::new(format!("DC {} · AC {}", table[0], table[63]))
-                        .size(FS_SM)
-                        .color(TEXT_DIM),
-                );
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(if q_luma.is_none() {
-                        "Drag to crush"
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 46.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    if let Some((u, v, div, diff)) = hovered_cell {
+                        let kind = if u == 0 && v == 0 { "DC" } else { "AC" };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{} ({},{})", kind, u, v))
+                                    .size(FS_SM)
+                                    .color(TEXT),
+                            )
+                            .truncate(),
+                        );
+                        let div_str = if delta_mode {
+                            format!("div {} ({:+})", div, diff)
+                        } else {
+                            format!("div = {}", div)
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(div_str).size(FS_SM).color(DECAY_TEXT))
+                                .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("R-click erase").size(9.5).color(TEXT_OFF),
+                            )
+                            .truncate(),
+                        );
                     } else {
-                        "Drag cells"
-                    })
-                    .size(9.5)
-                    .color(TEXT_OFF),
-                );
-            }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("Mean = {}", mean))
+                                    .size(FS_SM)
+                                    .color(TEXT_MID),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("DC {} · AC {}", table[0], table[63]))
+                                    .size(FS_SM)
+                                    .color(TEXT_DIM),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(if q_luma.is_none() {
+                                    "Drag to crush"
+                                } else {
+                                    "Drag cells"
+                                })
+                                .size(9.5)
+                                .color(TEXT_OFF),
+                            )
+                            .truncate(),
+                        );
+                    }
+                },
+            );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;

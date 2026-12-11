@@ -2,6 +2,19 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.3.5] - 2026-12-11
+
+### Fixed
+- Right Forensic Inspector is now fully static, with no vertical shift:
+  - 02 PAYLOAD always renders the fixed five-row Orig | Curr table, showing
+    "—" in Curr before edits.
+  - 01 PERCEPTUAL reserves a fixed 15px Step/Cumul sub-line slot.
+  - 03 ENCODER & DQT locks the three readout lines inside a fixed 46px
+    truncated slot, so hovering or dragging never shifts Blocky / Blur /
+    Reset DQT.
+
+---
+
 ## [2.3.4] - 2026-12-11
 
 ### Fixed
