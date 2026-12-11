@@ -568,3 +568,48 @@ fn preview_cancel_stops_mid_fry_run() {
     assert!(res.is_err());
     assert_eq!(seen, 2);
 }
+
+#[test]
+fn adaptive_target_kb_enforces_signal_and_mms_budgets() {
+    // High-entropy 1600x1200 image forces q95 / q75 well above 420 KB / 300 KB.
+    let mut noisy = RgbImage::new(1600, 1200);
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    for p in noisy.pixels_mut() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *p = Rgb([
+            (state & 0xFF) as u8,
+            ((state >> 8) & 0xFF) as u8,
+            ((state >> 16) & 0xFF) as u8,
+        ]);
+    }
+
+    let sig = run_route(&noisy, &["signal_standard"], 42).unwrap();
+    let sig_hop = sig.final_hop();
+    assert!(
+        sig_hop.frame.bytes.len() <= 420 * 1024 || sig_hop.frame.quality == 50,
+        "signal_standard got {} bytes at q{}",
+        sig_hop.frame.bytes.len(),
+        sig_hop.frame.quality
+    );
+    assert!(
+        sig_hop.frame.quality < 95,
+        "signal_standard should step down from q95 on noisy 1600x1200 input, got q{}",
+        sig_hop.frame.quality
+    );
+
+    let mms = run_route(&noisy, &["mms_carrier"], 42).unwrap();
+    let mms_hop = mms.final_hop();
+    assert!(
+        mms_hop.frame.bytes.len() <= 300 * 1024 || mms_hop.frame.quality == 20,
+        "mms_carrier got {} bytes at q{}",
+        mms_hop.frame.bytes.len(),
+        mms_hop.frame.quality
+    );
+    assert!(
+        mms_hop.frame.quality < 75,
+        "mms_carrier should step down from q75 on noisy 1600x1200 input, got q{}",
+        mms_hop.frame.quality
+    );
+}

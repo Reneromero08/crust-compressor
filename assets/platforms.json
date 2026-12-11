@@ -99,9 +99,11 @@
       "max_long_edge": 1600,
       "allow_upscale": false,
       "resample": "lanczos",
-      "quality": 68,
+      "quality": 95,
       "progressive": false,
-      "notes": "Signal default photo send (1600px cap, adaptive JPEG targeting ~420 KB)."
+      "notes": "Signal default photo send (1600px cap, adaptive JPEG q95->50 targeting <=420 KB).",
+      "target_max_kb": 420,
+      "min_quality": 50
     },
     {
       "id": "wechat_moments",
@@ -148,11 +150,13 @@
       "max_long_edge": 1200,
       "allow_upscale": false,
       "resample": "bilinear",
-      "quality": 40,
+      "quality": 75,
       "progressive": false,
       "icc_strip": true,
       "heavy_jitter": true,
-      "notes": "Legacy carrier MMS gateway (heavy 70-90% detail loss, q40)."
+      "notes": "Legacy carrier MMS gateway (1200px cap, adaptive JPEG q75->20 targeting <=300 KB).",
+      "target_max_kb": 300,
+      "min_quality": 20
     },
     {
       "id": "webp_cdn",

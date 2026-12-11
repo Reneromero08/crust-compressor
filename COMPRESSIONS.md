@@ -62,10 +62,10 @@ see §2.2 for what is missing.
 | `whatsapp_hd` | WhatsApp HD (iPhone) | JPEG | 5120 px | Lanczos | 75 | Baseline | Display-P3 ICC strip |
 | `whatsapp_android_hd` | WhatsApp HD (Android) | JPEG | 3120 px | Bilinear | 62 | Baseline | Display-P3 ICC strip |
 | `telegram_photo` | Telegram Photo (HD 2560px) | JPEG | 2560 px | Lanczos | 82 | Baseline | Standard 4:2:0 re-encode |
-| `signal_standard` | Signal Standard | JPEG | 1600 px | Lanczos | 68 | Baseline | Fixed q68 approximation of Signal's adaptive q95→50 / ~420 KB pipeline |
+| `signal_standard` | Signal Standard | JPEG | 1600 px | Lanczos | 95→50 | Baseline | Adaptive target-KB binary search (`target_max_kb: 420`, `min_quality: 50`) |
 | `discord_proxy` | Discord Inline Proxy | JPEG | 4096 px (approx.) | Lanczos | 80 | Baseline | Lilliput / `libjpeg-turbo` q80 class |
 | `discord_data_saver` | Discord Mobile Data Saver | JPEG | 640 px | Bilinear | 55 | Baseline | Cellular-class downscale |
-| `mms_carrier` | Carrier MMS | JPEG | 1200 px | Bilinear | 40 | Baseline | Display-P3 ICC strip, heavy jitter (70–90% detail loss) |
+| `mms_carrier` | Carrier MMS | JPEG | 1200 px | Bilinear | 75→20 | Baseline | Adaptive target-KB (`target_max_kb: 300`, `min_quality: 20`), Display-P3 ICC strip, heavy jitter |
 
 ### Passthrough / document routes
 
@@ -130,7 +130,7 @@ bytes and metadata are not preserved; the current pixel buffer is preserved exac
 `schema_version` is 3. Each profile in `assets/platforms.json` supports:
 
 - identity: `id`, `label`, `category`, `notes`
-- codec: `codec` (`jpeg` / `webp` / `avif` / `png`), `quality`, `progressive`, `passthrough`
+- codec: `codec` (`jpeg` / `webp` / `avif` / `png`), `quality`, `target_max_kb`, `min_quality`, `progressive`, `passthrough`
 - geometry: `max_long_edge`, `allow_upscale`, `resample` (`lanczos` / `bicubic` / `bilinear` / `nearest`)
 - colour: `icc_strip`, `matrix_mismatch` (`bt601_as_bt709` / `bt709_as_bt601`), `ycbcr_drift_passes`, `saturation`, `contrast`
 - capture: `dpr_scale`, `letterbox_aspect`, `blur_sigma`, `unsharp_radius`, `unsharp_amount_pct`, `unsharp_threshold`

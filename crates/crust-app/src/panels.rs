@@ -212,8 +212,11 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                             for (i, hop_id) in route_hops.iter().enumerate() {
                                 let row_width = ui.available_width();
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let btn = 22.0;
+                                    let label_w = (row_width - (btn * 3.0 + 4.0 * 3.0)).max(40.0);
                                     ui.add_sized(
-                                        [row_width - 88.0, 24.0],
+                                        [label_w, 22.0],
                                         Label::new(
                                             RichText::new(format!("{}. {}", i + 1, hop_id))
                                                 .size(FS)
@@ -222,7 +225,7 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                                         .truncate(),
                                     );
                                     if ui
-                                        .add_sized([24.0, 24.0], egui::Button::new("↑"))
+                                        .add_sized([btn, btn], egui::Button::new("↑"))
                                         .on_hover_text("Move up")
                                         .clicked()
                                         && i > 0
@@ -230,7 +233,7 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                                         move_up = Some(i);
                                     }
                                     if ui
-                                        .add_sized([24.0, 24.0], egui::Button::new("↓"))
+                                        .add_sized([btn, btn], egui::Button::new("↓"))
                                         .on_hover_text("Move down")
                                         .clicked()
                                         && i + 1 < route_hops.len()
@@ -238,7 +241,7 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                                         move_down = Some(i);
                                     }
                                     if ui
-                                        .add_sized([24.0, 24.0], egui::Button::new("×"))
+                                        .add_sized([btn, btn], egui::Button::new("×"))
                                         .on_hover_text("Remove hop")
                                         .clicked()
                                     {
@@ -449,9 +452,49 @@ fn chain_row(
 
 fn scrubber(ui: &mut Ui, label: &str, value: &mut usize, max: usize) -> bool {
     ui.label(theme::dim(format!("{} {}/{}", label, *value, max)));
-    ui.spacing_mut().slider_width = ui.available_width();
-    ui.add(egui::Slider::new(value, 0..=max).show_value(false))
-        .changed()
+    let width = ui.available_width().max(40.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::click_and_drag());
+    let mut changed = false;
+    if max > 0 && (response.clicked() || response.dragged()) {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+            let next = (t * max as f32).round() as usize;
+            if next != *value {
+                *value = next;
+                changed = true;
+            }
+        }
+    }
+    let painter = ui.painter();
+    let cy = rect.center().y;
+    let frac = if max == 0 {
+        0.0
+    } else {
+        (*value as f32 / max as f32).clamp(0.0, 1.0)
+    };
+    let thumb_x = rect.left() + frac * (rect.width() - 6.0) + 3.0;
+    painter.rect_filled(
+        Rect::from_min_max(
+            egui::pos2(rect.left(), cy - 1.0),
+            egui::pos2(rect.right(), cy + 1.0),
+        ),
+        0.0,
+        LINE,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(
+            egui::pos2(rect.left(), cy - 1.0),
+            egui::pos2(thumb_x, cy + 1.0),
+        ),
+        0.0,
+        ACCENT,
+    );
+    painter.rect_filled(
+        Rect::from_center_size(egui::pos2(thumb_x, cy), Vec2::new(6.0, 14.0)),
+        0.0,
+        TEXT,
+    );
+    changed
 }
 
 fn elide(text: &str, max_chars: usize) -> String {

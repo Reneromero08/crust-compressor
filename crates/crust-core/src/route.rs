@@ -180,12 +180,24 @@ where
             profile.heavy_jitter,
         )?;
 
-        let frame = roundtrip(
-            &jittered,
-            profile.codec,
-            j.effective_quality,
-            j.effective_progressive,
-        )?;
+        let frame = if let Some(max_kb) = profile.target_max_kb {
+            let min_q = profile.min_quality.unwrap_or(20).min(j.effective_quality);
+            encode_adaptive_target_kb(
+                &jittered,
+                profile.codec,
+                j.effective_quality,
+                min_q,
+                j.effective_progressive,
+                max_kb,
+            )?
+        } else {
+            roundtrip(
+                &jittered,
+                profile.codec,
+                j.effective_quality,
+                j.effective_progressive,
+            )?
+        };
         let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, input);
         current = frame.rgb.clone();
 
@@ -201,4 +213,41 @@ where
     }
 
     Ok(RouteRun { seed, hops })
+}
+
+fn encode_adaptive_target_kb(
+    img: &RgbImage,
+    codec: CodecFormat,
+    start_q: u8,
+    min_q: u8,
+    progressive: bool,
+    target_max_kb: u32,
+) -> Result<EncodedFrame> {
+    let limit_bytes = (target_max_kb as usize) * 1024;
+    let first = roundtrip(img, codec, start_q, progressive)?;
+    if first.bytes.len() <= limit_bytes || start_q <= min_q {
+        return Ok(first);
+    }
+
+    let mut lo = min_q;
+    let mut hi = start_q.saturating_sub(1);
+    let mut best: Option<EncodedFrame> = None;
+
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = roundtrip(img, codec, mid, progressive)?;
+        if candidate.bytes.len() <= limit_bytes {
+            best = Some(candidate);
+            lo = mid.saturating_add(1);
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    match best {
+        Some(frame) => Ok(frame),
+        None => roundtrip(img, codec, min_q, progressive),
+    }
 }

@@ -137,18 +137,21 @@ impl CanvasState {
                     ],
                     Stroke::new(2.0_f32, theme::ACCENT),
                 );
-                draw_split_badge(
-                    &painter,
-                    Pos2::new(img_rect.left() + 8.0, img_rect.top() + 8.0),
-                    egui::Align2::LEFT_TOP,
-                    left_label,
-                );
-                draw_split_badge(
-                    &painter,
-                    Pos2::new(img_rect.right() - 8.0, img_rect.top() + 8.0),
-                    egui::Align2::RIGHT_TOP,
-                    right_label,
-                );
+                let visible = img_rect.intersect(rect);
+                if visible.width() >= 120.0 && visible.height() >= 32.0 {
+                    draw_split_badge(
+                        &painter,
+                        Pos2::new(visible.left() + 8.0, visible.top() + 8.0),
+                        egui::Align2::LEFT_TOP,
+                        left_label,
+                    );
+                    draw_split_badge(
+                        &painter,
+                        Pos2::new(visible.right() - 8.0, visible.top() + 8.0),
+                        egui::Align2::RIGHT_TOP,
+                        right_label,
+                    );
+                }
             } else {
                 painter.image(display_tex.id(), img_rect, full_uv, Color32::WHITE);
             }

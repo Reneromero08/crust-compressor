@@ -33,6 +33,13 @@ pub struct PlatformProfile {
     #[serde(default = "default_resample")]
     pub resample: ResampleFilter,
     pub quality: u8,
+    /// Optional adaptive file-size budget in KiB; when set, the encoder binary-searches
+    /// quality down from `quality` to `min_quality` to fit within this limit.
+    #[serde(default)]
+    pub target_max_kb: Option<u32>,
+    /// Minimum quality floor used with `target_max_kb` (defaults to 20 when unset).
+    #[serde(default)]
+    pub min_quality: Option<u8>,
     /// When true, the hop carries the current RGB through a lossless PNG
     /// round-trip and skips all transforms, jitter, and lossy codecs.
     #[serde(default)]
