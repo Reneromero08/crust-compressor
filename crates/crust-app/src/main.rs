@@ -129,6 +129,35 @@ fn build_app_icon() -> egui::IconData {
     }
 }
 
+const MAX_SESSION_HISTORY: usize = 6;
+
+#[derive(Clone)]
+struct SessionSnapshot {
+    original_img: RgbImage,
+    original_report: ForensicReport,
+    loaded_file_name: Option<String>,
+    history: OpStack,
+    lifecycle_run: Option<LifecycleRun>,
+    scrub_stage: usize,
+    route_run: Option<RouteRun>,
+    route_scrub_hop: usize,
+    wet_mix: u8,
+    dqt_bias: [f32; 64],
+    region_box_active: bool,
+    region_rect: [f32; 4],
+    detected_dna: Option<String>,
+}
+
+fn load_brand_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    const PNG_BYTES: &[u8] = include_bytes!("../../../assets/icons/crust-logo-bar.png");
+    let img = image::load_from_memory_with_format(PNG_BYTES, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let color_img =
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+    Some(ctx.load_texture("brand_logo", color_img, egui::TextureOptions::LINEAR))
+}
+
 struct CrustApp {
     worker: WorkerHandle,
     mode: AppMode,
@@ -156,7 +185,10 @@ struct CrustApp {
     original_tex: Option<egui::TextureHandle>,
     loaded_file_name: Option<String>,
 
+    brand_logo_tex: Option<egui::TextureHandle>,
     history: OpStack,
+    session_undo: Vec<SessionSnapshot>,
+    session_redo: Vec<SessionSnapshot>,
     compare_target: CompareTarget,
     compare_rgb: Option<RgbImage>,
     compare_tex: Option<egui::TextureHandle>,
@@ -206,7 +238,6 @@ struct CrustApp {
     live_elapsed_ms: u64,
 
     confirm_clear: bool,
-    confirm_sample: bool,
     last_pixel_peep: bool,
     show_inspector: bool,
     last_screen_width: f32,
@@ -255,7 +286,10 @@ impl CrustApp {
             original_report: None,
             original_tex: None,
             loaded_file_name: None,
+            brand_logo_tex: load_brand_logo(&cc.egui_ctx),
             history: OpStack::default(),
+            session_undo: Vec::new(),
+            session_redo: Vec::new(),
             compare_target: CompareTarget::Original,
             compare_rgb: None,
             compare_tex: None,
@@ -300,7 +334,6 @@ impl CrustApp {
             alt_probe_uv: None,
             live_elapsed_ms: 0,
             confirm_clear: false,
-            confirm_sample: false,
             last_pixel_peep: false,
             show_inspector: true,
             last_screen_width: 0.0,
@@ -414,6 +447,7 @@ impl CrustApp {
     }
 
     fn begin_job(&mut self) -> (u64, Arc<AtomicBool>, PreviewSlot) {
+        self.session_redo.clear();
         let job_id = self.next_job_id;
         self.next_job_id += 1;
         self.pending_seed = self.seed;
@@ -816,28 +850,140 @@ impl CrustApp {
         }
     }
 
+    fn snapshot_current_session(&self) -> Option<SessionSnapshot> {
+        let original_img = self.original_img.clone()?;
+        let original_report = self.original_report.clone()?;
+        Some(SessionSnapshot {
+            original_img,
+            original_report,
+            loaded_file_name: self.loaded_file_name.clone(),
+            history: self.history.clone(),
+            lifecycle_run: self.lifecycle_run.clone(),
+            scrub_stage: self.scrub_stage,
+            route_run: self.route_run.clone(),
+            route_scrub_hop: self.route_scrub_hop,
+            wet_mix: self.wet_mix,
+            dqt_bias: self.dqt_bias,
+            region_box_active: self.canvas.region_box_active,
+            region_rect: self.canvas.region_rect,
+            detected_dna: self.detected_dna.clone(),
+        })
+    }
+
+    fn push_session_snapshot(stack: &mut Vec<SessionSnapshot>, snap: SessionSnapshot) {
+        stack.push(snap);
+        if stack.len() > MAX_SESSION_HISTORY {
+            let overflow = stack.len() - MAX_SESSION_HISTORY;
+            stack.drain(0..overflow);
+        }
+    }
+
+    fn push_session_undo(&mut self) {
+        if let Some(snap) = self.snapshot_current_session() {
+            Self::push_session_snapshot(&mut self.session_undo, snap);
+            self.session_redo.clear();
+        }
+    }
+
+    fn restore_session(&mut self, snap: SessionSnapshot, ctx: &egui::Context) {
+        if let Some(cancel) = &self.active_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        let disp = self.display_rgb(&snap.original_img);
+        let tex = rgb_to_texture(ctx, "original", &disp, self.canvas.pixel_peep);
+        self.original_img = Some(snap.original_img);
+        self.original_report = Some(snap.original_report);
+        self.original_tex = Some(tex);
+        self.loaded_file_name = snap.loaded_file_name;
+        self.history = snap.history;
+        self.lifecycle_run = snap.lifecycle_run;
+        self.scrub_stage = snap.scrub_stage;
+        self.route_run = snap.route_run;
+        self.route_scrub_hop = snap.route_scrub_hop;
+        self.wet_mix = snap.wet_mix;
+        self.last_wet_mix = snap.wet_mix;
+        self.dqt_bias = snap.dqt_bias;
+        self.canvas.region_box_active = snap.region_box_active;
+        self.last_region_box_active = snap.region_box_active;
+        self.canvas.region_rect = snap.region_rect;
+        self.detected_dna = snap.detected_dna;
+        self.active_job_id = None;
+        self.active_cancel = None;
+        self.active_preview = None;
+        self.pending_chain_rebuild = None;
+        self.busy = false;
+        self.progress = None;
+        self.pinned_ref = None;
+        self.playing_decay = false;
+        self.confirm_clear = false;
+        self.canvas.reset_view();
+        self.sync_view_to_cursor(ctx);
+        let top_is_lifecycle = matches!(
+            self.history.current().map(|o| &o.kind),
+            Some(OpKind::Lifecycle { .. })
+        );
+        let top_is_route = matches!(
+            self.history.current().map(|o| &o.kind),
+            Some(OpKind::Route { .. })
+        );
+        if top_is_lifecycle && self.lifecycle_run.is_some() {
+            self.apply_lifecycle_scrub(ctx);
+        } else if top_is_route && self.route_run.is_some() {
+            self.apply_route_scrub(ctx);
+        }
+        ctx.request_repaint();
+    }
+
     fn undo_history(&mut self, ctx: &egui::Context) {
-        if self.busy || !self.history.undo() {
+        if self.busy {
             return;
         }
-        self.lifecycle_run = None;
-        self.route_run = None;
-        self.scrub_stage = 0;
-        self.route_scrub_hop = 0;
-        self.sync_view_to_cursor(ctx);
-        self.status_message = "Undo".to_string();
+        if self.history.undo() {
+            self.lifecycle_run = None;
+            self.route_run = None;
+            self.scrub_stage = 0;
+            self.route_scrub_hop = 0;
+            self.sync_view_to_cursor(ctx);
+            self.status_message = "Undo".to_string();
+            return;
+        }
+        if let Some(prev) = self.session_undo.pop() {
+            if let Some(cur) = self.snapshot_current_session() {
+                Self::push_session_snapshot(&mut self.session_redo, cur);
+            }
+            let name = prev
+                .loaded_file_name
+                .clone()
+                .unwrap_or_else(|| "previous image".to_string());
+            self.restore_session(prev, ctx);
+            self.status_message = format!("Undo · restored {}", name);
+        }
     }
 
     fn redo_history(&mut self, ctx: &egui::Context) {
-        if self.busy || !self.history.redo() {
+        if self.busy {
             return;
         }
-        self.lifecycle_run = None;
-        self.route_run = None;
-        self.scrub_stage = 0;
-        self.route_scrub_hop = 0;
-        self.sync_view_to_cursor(ctx);
-        self.status_message = "Redo".to_string();
+        if self.history.redo() {
+            self.lifecycle_run = None;
+            self.route_run = None;
+            self.scrub_stage = 0;
+            self.route_scrub_hop = 0;
+            self.sync_view_to_cursor(ctx);
+            self.status_message = "Redo".to_string();
+            return;
+        }
+        if let Some(next) = self.session_redo.pop() {
+            if let Some(cur) = self.snapshot_current_session() {
+                Self::push_session_snapshot(&mut self.session_undo, cur);
+            }
+            let name = next
+                .loaded_file_name
+                .clone()
+                .unwrap_or_else(|| "next image".to_string());
+            self.restore_session(next, ctx);
+            self.status_message = format!("Redo · restored {}", name);
+        }
     }
 
     fn current_dna_code(&self) -> Option<String> {
@@ -1292,6 +1438,7 @@ impl CrustApp {
         file_name: Option<String>,
         label: String,
     ) {
+        self.push_session_undo();
         let detected_dna = extract_crust_dna_from_bytes(&bytes);
         let report = analyze_image(&bytes, &img);
         let disp = self.display_rgb(&img);
@@ -1335,7 +1482,6 @@ impl CrustApp {
         self.detected_dna = detected_dna;
         self.canvas.reset_view();
         self.confirm_clear = false;
-        self.confirm_sample = false;
         self.status_message = if self.detected_dna.is_some() {
             format!("{} · Embedded CRUST2 DNA found", label)
         } else {
@@ -1344,6 +1490,7 @@ impl CrustApp {
     }
 
     fn clear_image(&mut self, ctx: &egui::Context) {
+        self.push_session_undo();
         if let Some(cancel) = &self.active_cancel {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -1682,7 +1829,6 @@ impl CrustApp {
         if key_esc {
             self.show_shortcuts = false;
             self.confirm_clear = false;
-            self.confirm_sample = false;
         }
         if key_question {
             self.show_shortcuts = !self.show_shortcuts;
@@ -2228,8 +2374,8 @@ impl eframe::App for CrustApp {
         } else {
             "Run a Lifecycle or Route to export a stage bundle"
         };
-        let can_undo = !self.busy && self.history.can_undo();
-        let can_redo = !self.busy && self.history.can_redo();
+        let can_undo = !self.busy && (self.history.can_undo() || !self.session_undo.is_empty());
+        let can_redo = !self.busy && (self.history.can_redo() || !self.session_redo.is_empty());
         let inspector_open = self.show_inspector;
         let hints_on = self.hints_enabled;
 
@@ -2251,13 +2397,20 @@ impl eframe::App for CrustApp {
                                 ui,
                                 |ui| {
                                     let mut action = TopAction::None;
-                                    ui.label(
-                                        egui::RichText::new("crust")
-                                            .size(theme::WORDMARK_FS)
-                                            .family(theme::bold_family())
-                                            .color(TEXT),
-                                    );
-                                    ui.add_space(4.0);
+                                    if let Some(logo) = &self.brand_logo_tex {
+                                        let sz = logo.size_vec2();
+                                        let h = 20.0_f32;
+                                        let w = if sz.y > 0.0 { h * (sz.x / sz.y) } else { 75.0 };
+                                        ui.add(egui::Image::new((logo.id(), egui::vec2(w, h))));
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new("crust")
+                                                .size(theme::WORDMARK_FS)
+                                                .family(theme::bold_family())
+                                                .color(TEXT),
+                                        );
+                                    }
+                                    ui.add_space(6.0);
                                     if compact_top {
                                         ui.menu_button("File", |ui| {
                                             if ui.button("Open").clicked() {
@@ -2322,14 +2475,14 @@ impl eframe::App for CrustApp {
                                     theme::vsep(ui, 18.0);
                                     if ui
                                         .add_enabled(can_undo, egui::Button::new("Undo"))
-                                        .on_hover_text("Undo (Ctrl/Cmd+Z)")
+                                        .on_hover_text("Undo step or restore previous image (Ctrl/Cmd+Z)")
                                         .clicked()
                                     {
                                         action = TopAction::Undo;
                                     }
                                     if ui
                                         .add_enabled(can_redo, egui::Button::new("Redo"))
-                                        .on_hover_text("Redo (Ctrl/Cmd+Shift+Z)")
+                                        .on_hover_text("Redo step or restore next image (Ctrl/Cmd+Shift+Z)")
                                         .clicked()
                                     {
                                         action = TopAction::Redo;
@@ -2566,13 +2719,7 @@ impl eframe::App for CrustApp {
             TopAction::None => {}
             TopAction::Open => self.open_image_dialog(ctx),
             TopAction::Paste => self.load_image_from_clipboard(ctx),
-            TopAction::LoadSample => {
-                if self.original_img.is_some() {
-                    self.confirm_sample = true;
-                } else {
-                    self.load_sample_image(ctx);
-                }
-            }
+            TopAction::LoadSample => self.load_sample_image(ctx),
             TopAction::Undo => self.undo_history(ctx),
             TopAction::Redo => self.redo_history(ctx),
             TopAction::Copy => self.copy_final_to_clipboard(),
@@ -3539,40 +3686,6 @@ impl eframe::App for CrustApp {
             }
         }
 
-        // ── LOAD SAMPLE CONFIRM MODAL ──────────────────────────────────────
-        if self.confirm_sample {
-            let modal = egui::Modal::new(egui::Id::new("load_sample_modal")).show(ctx, |ui| {
-                ui.set_min_width(320.0);
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("Replace current image with Sample?")
-                                .size(FS)
-                                .family(theme::medium_family())
-                                .color(TEXT),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(theme::dim(
-                            "Loading the sample chart replaces your active image and chain (cannot be undone).",
-                        ));
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                self.confirm_sample = false;
-                            }
-                            if ui.add(theme::danger_button("Replace with Sample")).clicked() {
-                                self.confirm_sample = false;
-                                self.load_sample_image(ctx);
-                            }
-                        });
-                    });
-            });
-            if modal.should_close() {
-                self.confirm_sample = false;
-            }
-        }
-
         // ── CLEAR IMAGE MODAL ──────────────────────────────────────────────
         if self.confirm_clear {
             let modal = egui::Modal::new(egui::Id::new("clear_image_modal")).show(ctx, |ui| {
@@ -3762,4 +3875,68 @@ fn percent_decode_path(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crust_core::CodecFormat;
+
+    fn dummy_snapshot(name: &str, ops: usize) -> SessionSnapshot {
+        let img = RgbImage::from_pixel(4, 4, image::Rgb([12, 34, 56]));
+        let report = analyze_image(&[], &img);
+        let mut history = OpStack::default();
+        for i in 0..ops {
+            let frame = EncodedFrame {
+                rgb: img.clone(),
+                bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+                format: CodecFormat::Jpeg,
+                quality: 80,
+                progressive: false,
+            };
+            history.push(HistoryOp {
+                label: format!("Step {}", i + 1),
+                kind: OpKind::Fry {
+                    level: FryLevel::Classic,
+                    seed: i as u64,
+                },
+                enabled: true,
+                output: CompactFrame::from_encoded(&frame),
+                report: report.clone(),
+                cumulative_ssim2: None,
+                delta_ssim2: None,
+            });
+        }
+        SessionSnapshot {
+            original_img: img,
+            original_report: report,
+            loaded_file_name: Some(name.to_string()),
+            history,
+            lifecycle_run: None,
+            scrub_stage: 0,
+            route_run: None,
+            route_scrub_hop: 0,
+            wet_mix: 100,
+            dqt_bias: [0.0; 64],
+            region_box_active: false,
+            region_rect: [0.2, 0.2, 0.8, 0.8],
+            detected_dna: None,
+        }
+    }
+
+    #[test]
+    fn session_snapshot_stack_caps_and_preserves_chain() {
+        let mut undo: Vec<SessionSnapshot> = Vec::new();
+        for i in 0..(MAX_SESSION_HISTORY + 3) {
+            CrustApp::push_session_snapshot(&mut undo, dummy_snapshot(&format!("img_{i}.png"), i));
+        }
+        assert_eq!(undo.len(), MAX_SESSION_HISTORY);
+        let latest = undo.pop().unwrap();
+        assert_eq!(
+            latest.loaded_file_name.as_deref(),
+            Some(format!("img_{}.png", MAX_SESSION_HISTORY + 2).as_str())
+        );
+        assert_eq!(latest.history.cursor(), MAX_SESSION_HISTORY + 2);
+        assert!(latest.history.can_undo());
+    }
 }

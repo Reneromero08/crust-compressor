@@ -2,6 +2,21 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.3.2] - 2026-12-11
+
+### Added
+- Top-bar logo lockup: transparent HiDPI emblem + wordmark replacing the plain
+  `crust` text, with matching SVG/PNG icon and logo assets.
+- Cross-image Undo/Redo: opening, pasting, dropping, sampling, or clearing snapshots
+  the previous image session (image, OpStack, scrub state, DQT bias, wet/dry mix,
+  region mask, and DNA) for up to 6 sessions.
+
+### Changed
+- Sample now loads immediately without a confirmation modal; Undo restores the
+  previous image.
+
+---
+
 ## [2.3.1] - 2026-12-11
 
 ### Added
