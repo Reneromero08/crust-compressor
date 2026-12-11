@@ -467,12 +467,18 @@ fn divider(ui: &mut Ui) {
 fn chain_list(ui: &mut Ui, history: &OpStack, action: &mut SidebarAction) {
     let cursor = history.cursor();
     let all = history.all();
-    let state_id = egui::Id::new("chain_last_cursor");
-    let prev_cursor: Option<usize> = ui.data_mut(|d| d.get_temp(state_id));
-    let cursor_changed = prev_cursor != Some(cursor);
-    if cursor_changed {
-        ui.data_mut(|d| d.insert_temp(state_id, cursor));
+    let state_id = egui::Id::new("chain_scroll_state");
+    let (prev_cursor, mut scroll_frames): (Option<usize>, u8) =
+        ui.data_mut(|d| d.get_temp(state_id)).unwrap_or((None, 0));
+    if prev_cursor != Some(cursor) {
+        scroll_frames = 3;
     }
+    let should_scroll = scroll_frames > 0;
+    if scroll_frames > 0 {
+        scroll_frames -= 1;
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(state_id, (Some(cursor), scroll_frames)));
 
     chain_row(
         ui,
@@ -480,7 +486,7 @@ fn chain_list(ui: &mut Ui, history: &OpStack, action: &mut SidebarAction) {
         cursor == 0,
         false,
         0,
-        cursor_changed && cursor == 0,
+        should_scroll && cursor == 0,
         action,
     );
     for (i, op) in all.iter().enumerate() {
@@ -492,7 +498,7 @@ fn chain_list(ui: &mut Ui, history: &OpStack, action: &mut SidebarAction) {
             is_active,
             target > cursor,
             target,
-            cursor_changed && is_active,
+            should_scroll && is_active,
             action,
         );
     }

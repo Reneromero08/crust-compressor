@@ -192,6 +192,7 @@ struct CrustApp {
     ui_demo: Option<AppMode>,
     ui_demo_started: bool,
     ui_frames: u32,
+    ui_ready_frames: u32,
     busy: bool,
     progress: Option<(usize, usize, String)>,
     status_message: String,
@@ -253,6 +254,7 @@ impl CrustApp {
                 }),
             ui_demo_started: false,
             ui_frames: 0,
+            ui_ready_frames: 0,
             busy: false,
             progress: None,
             status_message: "Ready".to_string(),
@@ -1985,7 +1987,18 @@ impl eframe::App for CrustApp {
         self.ui_frames = self.ui_frames.saturating_add(1);
         if let Some(path) = self.ui_screenshot_path.clone() {
             let ready = if self.ui_screenshot_after_run {
-                !self.busy && !self.history.is_empty()
+                if !self.busy && !self.history.is_empty() {
+                    self.ui_ready_frames = self.ui_ready_frames.saturating_add(1);
+                    if self.ui_ready_frames < 4 {
+                        ctx.request_repaint();
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    self.ui_ready_frames = 0;
+                    false
+                }
             } else {
                 self.ui_frames >= 3
             };

@@ -2,6 +2,37 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [1.7.0] - 2026-12-11
+
+### Added
+- **Minimalist Swiss UI:** single sans-serif (`IBM Plex Sans`), flat dark surface hierarchy,
+  0px corner radii, 8px grid, shared `y = 72px` datum line, responsive `920×600` layout
+  with pinned rail footer, flat Swiss scrubber, active chain auto-scroll, and flat split
+  comparison badges.
+- **Amplified Diff & ELA forensic inspection:** `compute_amplified_diff` and `compute_ela`
+  in `crust-core`, `Diff` (`8×`) and `ELA` (`Q90`, `15×`) viewport toggles in `crust-app`,
+  and `Export Diff PNG` / `Export ELA PNG` in the Export menu.
+- **Shared Chain Recipes & Chain Bundles:** `ChainOp`, `ChainRecipe`, `run_chain`, and
+  `export_chain_bundle` in `crust-core` (writing `timeline/`, `recipe.json`,
+  `manifest.json`, `contact_sheet.jpg`, `decay.gif`, and `chain_final.<ext>`), wired to
+  `Save Chain` / `Load Chain` and `Export Chain Bundle` in `crust-app`.
+- **CLI parity:** `crust chain` (single-file, batch directory, and `--bundle`),
+  `crust diff`, `crust ela`, and `crust analyze --json`.
+- **Adaptive target-KB encoding:** binary-search quality targeting (`target_max_kb` /
+  `min_quality`) in `crust-core` for `signal_standard` (≤420 KB) and `mms_carrier`
+  (≤300 KB).
+- **Automated randomized UI verification:** `scripts/verify_ui.py` capturing randomized
+  1280×820, compact 920×600, enlarged 80×60 crunchy Pixel Peep, and dedicated Diff/ELA
+  screenshots.
+
+### Fixed
+- Compact `920×600` Route rail body overflow and hop row / scrubber thumb clipping.
+- Small-image canvas fit scaling so low-resolution images enlarge cleanly in Pixel Peep
+  mode.
+- Passthrough route label no longer displays `q0`.
+
+---
+
 ## [1.6.0] - 2026-12-11
 
 ### Added
