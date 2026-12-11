@@ -497,7 +497,7 @@ pub fn draw_right_telemetry(
     three_col_header(ui, baseline_label);
     three_col_row(
         ui,
-        "Dimensions",
+        "Dims",
         &format!("{}×{}", orig.width, orig.height),
         &format!("{}×{}", cur.width, cur.height),
         TEXT,

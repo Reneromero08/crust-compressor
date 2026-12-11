@@ -72,10 +72,7 @@ impl CanvasState {
         if tex_size.x <= 0.0 || tex_size.y <= 0.0 {
             return;
         }
-        let fit_scale = (rect.width() / tex_size.x)
-            .min(rect.height() / tex_size.y)
-            .min(1.0)
-            * 0.96;
+        let fit_scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y) * 0.96;
         let scaled_size = tex_size * fit_scale * self.zoom;
         let img_center = rect.center() + self.pan;
         let img_rect = Rect::from_center_size(img_center, scaled_size);
@@ -140,19 +137,17 @@ impl CanvasState {
                     ],
                     Stroke::new(2.0_f32, theme::ACCENT),
                 );
-                painter.text(
+                draw_split_badge(
+                    &painter,
                     Pos2::new(img_rect.left() + 8.0, img_rect.top() + 8.0),
                     egui::Align2::LEFT_TOP,
                     left_label,
-                    FontId::new(theme::FS, FontFamily::Proportional),
-                    theme::TEXT_DIM,
                 );
-                painter.text(
+                draw_split_badge(
+                    &painter,
                     Pos2::new(img_rect.right() - 8.0, img_rect.top() + 8.0),
                     egui::Align2::RIGHT_TOP,
                     right_label,
-                    FontId::new(theme::FS, FontFamily::Proportional),
-                    theme::TEXT,
                 );
             } else {
                 painter.image(display_tex.id(), img_rect, full_uv, Color32::WHITE);
@@ -161,7 +156,7 @@ impl CanvasState {
             painter.image(display_tex.id(), img_rect, full_uv, Color32::WHITE);
         }
 
-        if self.show_dct_grid && self.zoom >= 2.0 {
+        if self.show_dct_grid && (fit_scale * self.zoom) >= 1.5 {
             let px_step_x = (img_rect.width() / tex_size.x) * 8.0;
             let px_step_y = (img_rect.height() / tex_size.y) * 8.0;
             if px_step_x >= 4.0 && px_step_y >= 4.0 {
@@ -198,4 +193,23 @@ impl CanvasState {
             }
         }
     }
+}
+
+fn draw_split_badge(painter: &egui::Painter, anchor: Pos2, align: egui::Align2, text: &str) {
+    let font = FontId::new(theme::FS, FontFamily::Proportional);
+    let galley = painter.layout_no_wrap(text.to_string(), font, theme::TEXT);
+    let pad = Vec2::new(6.0, 3.0);
+    let size = galley.size() + pad * 2.0;
+    let rect = match align {
+        egui::Align2::RIGHT_TOP => {
+            Rect::from_min_size(Pos2::new(anchor.x - size.x, anchor.y), size)
+        }
+        _ => Rect::from_min_size(anchor, size),
+    };
+    painter.rect_filled(
+        rect,
+        0.0,
+        Color32::from_rgba_unmultiplied(0x11, 0x11, 0x11, 215),
+    );
+    painter.galley(rect.min + pad, galley, theme::TEXT);
 }

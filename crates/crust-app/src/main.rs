@@ -247,6 +247,10 @@ impl CrustApp {
             progress: None,
             status_message: "Ready".to_string(),
         };
+        if env_flag("CRUST_UI_PIXEL_PEEP").unwrap_or(false) {
+            app.canvas.pixel_peep = true;
+            app.last_pixel_peep = true;
+        }
         if let Some(path) = std::env::var_os("CRUST_UI_IMAGE").map(PathBuf::from) {
             app.load_image_from_path(&cc.egui_ctx, path);
         }
@@ -289,14 +293,18 @@ impl CrustApp {
                 app.canvas.zoom = zoom.clamp(0.15, 16.0);
             }
         }
-        if std::env::var_os("CRUST_UI_PIXEL_PEEP").is_some() {
-            app.canvas.pixel_peep = true;
+        if let Some(split) = env_flag("CRUST_UI_SPLIT") {
+            app.canvas.split_compare = split;
         }
-        if std::env::var_os("CRUST_UI_SPLIT").is_some() {
-            app.canvas.split_compare = true;
+        if let Some(grid) = env_flag("CRUST_UI_GRID") {
+            app.canvas.show_dct_grid = grid;
         }
-        if std::env::var_os("CRUST_UI_GRID").is_some() {
-            app.canvas.show_dct_grid = true;
+        if let Ok(compare) = std::env::var("CRUST_UI_COMPARE") {
+            app.compare_target = match compare.as_str() {
+                "original" => CompareTarget::Original,
+                _ => CompareTarget::Previous,
+            };
+            app.last_compare_target = app.compare_target;
         }
         app
     }
@@ -733,7 +741,9 @@ impl CrustApp {
         }
         self.ui_demo_started = true;
         self.mode = demo_mode;
-        self.canvas.split_compare = true;
+        if let Some(split) = env_flag("CRUST_UI_SPLIT") {
+            self.canvas.split_compare = split;
+        }
         let Some(img) = self.active_input_rgb() else {
             return;
         };
@@ -1695,4 +1705,13 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(CrustApp::new(cc)))),
     )
+}
+
+fn env_flag(key: &str) -> Option<bool> {
+    let val = std::env::var(key).ok()?;
+    let lower = val.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => Some(true),
+    }
 }
