@@ -1765,6 +1765,12 @@ fn draw_dqt_heatmap(
                             .color(DECAY_TEXT),
                     );
                 }
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("R-click / Shift erase")
+                        .size(9.5)
+                        .color(TEXT_OFF),
+                );
             } else {
                 ui.label(
                     RichText::new(format!("Mean = {}", mean))
@@ -1821,17 +1827,18 @@ fn draw_dqt_heatmap(
                     out.finished = true;
                 }
             });
-            if has_custom {
-                ui.add_space(3.0);
-                if ui
-                    .add_sized([91.0, 20.0], egui::Button::new("Reset DQT"))
-                    .on_hover_text("Reset custom DQT frequency bias")
-                    .clicked()
-                {
-                    *dqt_bias = [0.0; 64];
-                    out.changed = true;
-                    out.finished = true;
-                }
+            ui.add_space(3.0);
+            if ui
+                .add_enabled_ui(has_custom, |ui| {
+                    ui.add_sized([91.0, 20.0], egui::Button::new("Reset DQT"))
+                        .on_hover_text("Reset custom DQT frequency bias")
+                })
+                .inner
+                .clicked()
+            {
+                *dqt_bias = [0.0; 64];
+                out.changed = true;
+                out.finished = true;
             }
         });
     });

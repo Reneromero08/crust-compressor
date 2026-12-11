@@ -2,6 +2,20 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.3.4] - 2026-12-11
+
+### Fixed
+- DQT inspector no longer jumps on hover: the readout is locked to three fixed-height
+  lines, and Reset DQT stays present (disabled when clean), so the DQT presets and
+  section 04 no longer shift.
+- Wet Mix and Spotlight Region Box dragging now use the same 45ms-throttled fast
+  preview as DQT, with full forensic telemetry evaluated on pointer release.
+- Trash now clears the image immediately; Undo restores the image and its compression
+  chain in one step.
+- Removed duplicate Copy DNA Code and Clear Image entries from the Export menu.
+
+---
+
 ## [2.3.3] - 2026-12-11
 
 ### Added

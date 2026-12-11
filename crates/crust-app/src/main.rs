@@ -32,8 +32,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use theme::{
-    BG_PANEL, BOTTOM_BAR_H, DANGER, DECAY_TEXT, FS, FS_SM, INSPECTOR_BREAKPOINT, INSPECTOR_W, LINE,
-    RAIL_W, RAIL_W_COMPACT, TEXT, TEXT_DIM, TEXT_MID, TOP_BAR_COMPACT_BREAKPOINT, TOP_BAR_H,
+    BG_PANEL, BOTTOM_BAR_H, DECAY_TEXT, FS_SM, INSPECTOR_BREAKPOINT, INSPECTOR_W, LINE, RAIL_W,
+    RAIL_W_COMPACT, TEXT, TEXT_DIM, TEXT_MID, TOP_BAR_COMPACT_BREAKPOINT, TOP_BAR_H,
 };
 use worker::{accept_preview, PreviewSlot, WorkerHandle, WorkerRequest, WorkerResponse};
 
@@ -240,8 +240,6 @@ struct CrustApp {
     dna_input: String,
     alt_probe_uv: Option<(f32, f32)>,
     live_elapsed_ms: u64,
-
-    confirm_clear: bool,
     last_pixel_peep: bool,
     show_inspector: bool,
     last_screen_width: f32,
@@ -339,7 +337,6 @@ impl CrustApp {
             dna_input: String::new(),
             alt_probe_uv: None,
             live_elapsed_ms: 0,
-            confirm_clear: false,
             last_pixel_peep: false,
             show_inspector: true,
             last_screen_width: 0.0,
@@ -925,7 +922,6 @@ impl CrustApp {
         self.progress = None;
         self.pinned_ref = None;
         self.playing_decay = false;
-        self.confirm_clear = false;
         self.canvas.reset_view();
         self.sync_view_to_cursor(ctx);
         let top_is_lifecycle = matches!(
@@ -1514,7 +1510,6 @@ impl CrustApp {
         self.playing_decay = false;
         self.detected_dna = detected_dna;
         self.canvas.reset_view();
-        self.confirm_clear = false;
         self.status_message = if self.detected_dna.is_some() {
             format!("{} · Embedded CRUST2 DNA found", label)
         } else {
@@ -1876,7 +1871,6 @@ impl CrustApp {
 
         if key_esc {
             self.show_shortcuts = false;
-            self.confirm_clear = false;
         }
         if key_question {
             self.show_shortcuts = !self.show_shortcuts;
@@ -2585,16 +2579,6 @@ impl eframe::App for CrustApp {
                                             !self.busy && self.history.cursor() > 0;
                                         if ui
                                             .add_enabled(
-                                                can_chain_bundle,
-                                                egui::Button::new("Copy DNA Code (CRUST2-…)"),
-                                            )
-                                            .clicked()
-                                        {
-                                            ui.close_menu();
-                                            action = TopAction::CopyDna;
-                                        }
-                                        if ui
-                                            .add_enabled(
                                                 can_copy,
                                                 egui::Button::new("Export Split-Wipe GIF…"),
                                             )
@@ -2690,19 +2674,6 @@ impl eframe::App for CrustApp {
                                         if ui.button("Reset View (0)").clicked() {
                                             ui.close_menu();
                                             action = TopAction::ResetView;
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                self.original_img.is_some(),
-                                                egui::Button::new(
-                                                    egui::RichText::new("Clear Image")
-                                                        .color(DANGER),
-                                                ),
-                                            )
-                                            .clicked()
-                                        {
-                                            ui.close_menu();
-                                            action = TopAction::Clear;
                                         }
                                     });
                                     let em_rect = export_menu.response.rect;
@@ -2824,7 +2795,7 @@ impl eframe::App for CrustApp {
             TopAction::ToggleShortcuts => self.show_shortcuts = !self.show_shortcuts,
             TopAction::ToggleInspector => self.show_inspector = !self.show_inspector,
             TopAction::ResetView => self.canvas.reset_view(),
-            TopAction::Clear => self.confirm_clear = true,
+            TopAction::Clear => self.clear_image(ctx),
         }
 
         // ── CALM 38px BOTTOM STUDIO BAR ────────────────────────────────────
@@ -3567,12 +3538,23 @@ impl eframe::App for CrustApp {
         }
 
         // ── RIGHT FORENSIC INSPECTOR ───────────────────────────────────────
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
         if self.wet_mix != self.last_wet_mix
             || self.canvas.region_box_active != self.last_region_box_active
         {
+            let region_toggled = self.canvas.region_box_active != self.last_region_box_active;
             self.last_wet_mix = self.wet_mix;
             self.last_region_box_active = self.canvas.region_box_active;
-            self.recomposite_active_view(ctx);
+            if pointer_down && !region_toggled {
+                self.dqt_pending_full_eval = true;
+                if self.last_dqt_preview.elapsed() >= Duration::from_millis(45) {
+                    self.last_dqt_preview = Instant::now();
+                    self.recomposite_active_view_inner(ctx, true);
+                }
+            } else {
+                self.dqt_pending_full_eval = false;
+                self.recomposite_active_view_inner(ctx, false);
+            }
         }
 
         let has_prev_baseline = if self.busy {
@@ -3668,7 +3650,7 @@ impl eframe::App for CrustApp {
                     self.last_dqt_preview = Instant::now();
                     self.recomposite_active_view_inner(ctx, true);
                 }
-            } else if !dqt_interaction.dragging && self.dqt_pending_full_eval {
+            } else if !dqt_interaction.dragging && !pointer_down && self.dqt_pending_full_eval {
                 self.dqt_pending_full_eval = false;
                 self.recomposite_active_view_inner(ctx, false);
             }
@@ -3719,7 +3701,16 @@ impl eframe::App for CrustApp {
                 );
                 self.alt_probe_uv = probe;
                 if region_changed && !self.busy {
-                    self.recomposite_active_view(ctx);
+                    if pointer_down {
+                        self.dqt_pending_full_eval = true;
+                        if self.last_dqt_preview.elapsed() >= Duration::from_millis(45) {
+                            self.last_dqt_preview = Instant::now();
+                            self.recomposite_active_view_inner(ctx, true);
+                        }
+                    } else {
+                        self.dqt_pending_full_eval = false;
+                        self.recomposite_active_view_inner(ctx, false);
+                    }
                 }
             });
 
@@ -3775,45 +3766,6 @@ impl eframe::App for CrustApp {
             });
             if modal.should_close() {
                 self.show_shortcuts = false;
-            }
-        }
-
-        // ── CLEAR IMAGE MODAL ──────────────────────────────────────────────
-        if self.confirm_clear {
-            let modal = egui::Modal::new(egui::Id::new("clear_image_modal")).show(ctx, |ui| {
-                ui.set_min_width(320.0);
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("Clear image?")
-                                .size(FS)
-                                .family(theme::medium_family())
-                                .color(TEXT),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(theme::dim(
-                            "This discards the loaded image and every generated stage.",
-                        ));
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
-                                self.confirm_clear = false;
-                            }
-                            if ui
-                                .add(egui::Button::new(
-                                    egui::RichText::new("Clear image").color(DANGER),
-                                ))
-                                .clicked()
-                            {
-                                self.clear_image(ctx);
-                                self.confirm_clear = false;
-                            }
-                        });
-                    });
-            });
-            if modal.should_close() {
-                self.confirm_clear = false;
             }
         }
 
