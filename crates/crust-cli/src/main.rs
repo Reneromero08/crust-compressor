@@ -2,8 +2,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use crust_core::{
     all_profiles, analyze_image, analyze_image_with_ref, compute_amplified_diff, compute_ela,
-    decode_image_bytes, export_lifecycle_bundle, export_route_bundle, run_chain, run_fry,
-    run_lifecycle, run_route, ChainRecipe, FryLevel, RoutePreset, Surface,
+    decode_image_bytes, export_chain_bundle, export_lifecycle_bundle, export_route_bundle,
+    run_chain, run_fry, run_lifecycle, run_route, ChainRecipe, FryLevel, RoutePreset, Surface,
 };
 use rand::Rng;
 use std::fs;
@@ -105,7 +105,7 @@ enum Commands {
         #[arg(long)]
         seed: Option<u64>,
     },
-    /// Replay a saved multi-operation Chain Recipe JSON (supports batch files/dirs)
+    /// Replay a saved multi-operation Chain Recipe JSON (supports batch files/dirs and --bundle)
     Chain {
         /// One or more input image paths or directories
         #[arg(required = true)]
@@ -113,9 +113,12 @@ enum Commands {
         /// Path to a Chain Recipe JSON file exported from crust-app or authored by hand
         #[arg(long)]
         recipe: PathBuf,
-        /// Output file path (single file) or output directory (batch mode)
+        /// Output file path (single file) or output directory (batch mode or --bundle)
         #[arg(long)]
         out: PathBuf,
+        /// Export full timeline/, recipe.json, manifest.json, contact_sheet.jpg, decay.gif bundle
+        #[arg(long)]
+        bundle: bool,
     },
     /// Export an amplified pixel difference heatmap PNG between a baseline and processed image
     Diff {
@@ -408,6 +411,7 @@ fn main() -> Result<()> {
             inputs,
             recipe,
             out,
+            bundle,
         } => {
             let raw_recipe = fs::read_to_string(&recipe)
                 .with_context(|| format!("failed to read chain recipe {}", recipe.display()))?;
@@ -418,29 +422,45 @@ fn main() -> Result<()> {
             let batch = files.len() > 1 || inputs.iter().any(|p| p.is_dir());
 
             for input in files {
-                let (img, _) = load_rgb_and_bytes(&input)?;
+                let (img, raw_bytes) = load_rgb_and_bytes(&input)?;
                 let steps = run_chain(&img, &parsed.ops)?;
                 let final_step = steps.last().expect("run_chain returns >= 1 step");
-                let out_path = if batch {
-                    let ext = final_step.frame.format.extension();
-                    out.join(format!("{}_chained.{}", file_stem_or_default(&input), ext))
+                if bundle {
+                    let src_report = analyze_image(&raw_bytes, &img);
+                    let target_dir = if batch {
+                        out.join(file_stem_or_default(&input))
+                    } else {
+                        out.clone()
+                    };
+                    let summary = export_chain_bundle(&target_dir, &src_report, &steps)?;
+                    println!(
+                        "Chain bundle complete [{}] ({} ops) -> {}",
+                        input.display(),
+                        steps.len(),
+                        summary.out_dir.display()
+                    );
                 } else {
-                    out.clone()
-                };
-                if let Some(parent) = out_path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        fs::create_dir_all(parent)?;
+                    let out_path = if batch {
+                        let ext = final_step.frame.format.extension();
+                        out.join(format!("{}_chained.{}", file_stem_or_default(&input), ext))
+                    } else {
+                        out.clone()
+                    };
+                    if let Some(parent) = out_path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            fs::create_dir_all(parent)?;
+                        }
                     }
-                }
-                fs::write(&out_path, &final_step.frame.bytes)
-                    .with_context(|| format!("failed to write {}", out_path.display()))?;
+                    fs::write(&out_path, &final_step.frame.bytes)
+                        .with_context(|| format!("failed to write {}", out_path.display()))?;
 
-                println!(
-                    "Chain complete [{}] ({} ops) -> {}",
-                    input.display(),
-                    steps.len(),
-                    out_path.display()
-                );
+                    println!(
+                        "Chain complete [{}] ({} ops) -> {}",
+                        input.display(),
+                        steps.len(),
+                        out_path.display()
+                    );
+                }
                 for (idx, step) in steps.iter().enumerate() {
                     println!(
                         "  {:02}. {:<24} {}x{} | {:.2} KB | SSIM2 {}",
@@ -638,11 +658,15 @@ mod tests {
             "photo.jpg",
             "--recipe",
             "recipe.json",
+            "--bundle",
             "--out",
-            "out.jpg",
+            "out_dir",
         ])
         .unwrap();
-        assert!(matches!(chain.command, Commands::Chain { .. }));
+        assert!(matches!(
+            chain.command,
+            Commands::Chain { bundle: true, .. }
+        ));
 
         let diff = Cli::try_parse_from([
             "crust", "diff", "orig.jpg", "proc.jpg", "--out", "diff.png", "--gain", "12.0",

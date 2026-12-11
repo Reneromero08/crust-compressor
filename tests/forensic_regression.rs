@@ -667,3 +667,46 @@ fn chain_recipe_execution_and_json_roundtrip() {
     assert!(steps[1].cumulative_ssim2.is_some());
     assert!(steps[1].frame.bytes.len() > 100);
 }
+
+#[test]
+fn chain_bundle_export_writes_all_expected_artifacts() {
+    use crust_core::{
+        analyze_image, export_chain_bundle, roundtrip_jpeg, run_chain, ChainOp, ChainRecipe,
+    };
+
+    let base = build_synthetic_test_image();
+    let encoded_src = roundtrip_jpeg(&base, 95, false).unwrap();
+    let src_report = analyze_image(&encoded_src.bytes, &base);
+
+    let ops = vec![
+        ChainOp::Route {
+            profiles: vec!["whatsapp_standard".into()],
+            seed: 7,
+        },
+        ChainOp::Fry {
+            level: FryLevel::Classic,
+            seed: 11,
+        },
+    ];
+    let steps = run_chain(&base, &ops).unwrap();
+
+    let out_dir =
+        std::env::temp_dir().join(format!("crust_chain_bundle_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out_dir);
+
+    let summary = export_chain_bundle(&out_dir, &src_report, &steps).unwrap();
+    assert!(summary.timeline_dir.is_dir());
+    assert!(summary.manifest_path.is_file());
+    assert!(summary.contact_sheet_path.is_file());
+    assert!(summary.decay_gif_path.is_file());
+    assert!(summary.final_output_path.is_file());
+
+    let recipe_raw = std::fs::read_to_string(out_dir.join("recipe.json")).unwrap();
+    let parsed_recipe = ChainRecipe::from_json(&recipe_raw).unwrap();
+    assert_eq!(parsed_recipe.ops, ops);
+
+    let timeline_count = std::fs::read_dir(&summary.timeline_dir).unwrap().count();
+    assert_eq!(timeline_count, 2);
+
+    let _ = std::fs::remove_dir_all(&out_dir);
+}

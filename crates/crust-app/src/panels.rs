@@ -467,16 +467,32 @@ fn divider(ui: &mut Ui) {
 fn chain_list(ui: &mut Ui, history: &OpStack, action: &mut SidebarAction) {
     let cursor = history.cursor();
     let all = history.all();
+    let state_id = egui::Id::new("chain_last_cursor");
+    let prev_cursor: Option<usize> = ui.data_mut(|d| d.get_temp(state_id));
+    let cursor_changed = prev_cursor != Some(cursor);
+    if cursor_changed {
+        ui.data_mut(|d| d.insert_temp(state_id, cursor));
+    }
 
-    chain_row(ui, "Base", cursor == 0, false, 0, action);
+    chain_row(
+        ui,
+        "Base",
+        cursor == 0,
+        false,
+        0,
+        cursor_changed && cursor == 0,
+        action,
+    );
     for (i, op) in all.iter().enumerate() {
         let target = i + 1;
+        let is_active = cursor == target;
         chain_row(
             ui,
             &format!("{}. {}", target, op.label),
-            cursor == target,
+            is_active,
             target > cursor,
             target,
+            cursor_changed && is_active,
             action,
         );
     }
@@ -488,10 +504,14 @@ fn chain_row(
     active: bool,
     redoable: bool,
     target: usize,
+    scroll_into_view: bool,
     action: &mut SidebarAction,
 ) {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    if scroll_into_view {
+        response.scroll_to_me(Some(egui::Align::Max));
+    }
     if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, BG_CONTROL);
     }

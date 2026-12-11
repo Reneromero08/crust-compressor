@@ -1,8 +1,8 @@
-use crate::history::OpKind;
+use crate::history::{HistoryOp, OpKind};
 use crust_core::{
-    export_lifecycle_bundle, export_route_bundle, run_fry_with_preview, run_lifecycle_with_preview,
-    run_route_with_preview, EncodedFrame, ExportSummary, ForensicReport, FryLevel, FryResult,
-    LifecycleRun, RouteRun, Surface,
+    export_chain_bundle, export_lifecycle_bundle, export_route_bundle, run_fry_with_preview,
+    run_lifecycle_with_preview, run_route_with_preview, ChainStepOutput, EncodedFrame,
+    ExportSummary, ForensicReport, FryLevel, FryResult, LifecycleRun, RouteRun, Surface,
 };
 use image::RgbImage;
 use std::path::PathBuf;
@@ -88,6 +88,11 @@ pub enum WorkerRequest {
         out_dir: PathBuf,
         source_report: ForensicReport,
         run: RouteRun,
+    },
+    ExportChainBundle {
+        out_dir: PathBuf,
+        source_report: ForensicReport,
+        ops: Vec<HistoryOp>,
     },
 }
 
@@ -296,6 +301,33 @@ impl WorkerHandle {
                         export_route_bundle(&out_dir, &source_report, &run)
                             .map_err(|e| format!("{:#}", e)),
                     ),
+                    WorkerRequest::ExportChainBundle {
+                        out_dir,
+                        source_report,
+                        ops,
+                    } => {
+                        let res = (|| -> anyhow::Result<ExportSummary> {
+                            let mut steps = Vec::with_capacity(ops.len());
+                            for op in ops {
+                                let rgb = op.output.decode_rgb()?;
+                                steps.push(ChainStepOutput {
+                                    label: op.label,
+                                    op: op.kind,
+                                    frame: EncodedFrame {
+                                        bytes: op.output.bytes,
+                                        rgb,
+                                        format: op.output.format,
+                                        quality: op.output.quality,
+                                        progressive: op.output.progressive,
+                                    },
+                                    report: op.report,
+                                    cumulative_ssim2: op.cumulative_ssim2,
+                                });
+                            }
+                            export_chain_bundle(&out_dir, &source_report, &steps)
+                        })();
+                        WorkerResponse::Export(res.map_err(|e| format!("{:#}", e)))
+                    }
                 };
 
                 if res_tx.send(response).is_err() {

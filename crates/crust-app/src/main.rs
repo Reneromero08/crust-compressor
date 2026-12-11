@@ -37,6 +37,9 @@ enum TopAction {
     Copy,
     SaveFinal,
     ExportBundle,
+    ExportChainBundle,
+    ExportDiffPng,
+    ExportElaPng,
     ToggleInspector,
     ResetView,
     Clear,
@@ -506,6 +509,90 @@ impl CrustApp {
                     self.status_message = format!("Saved {}", name);
                 }
                 Err(e) => self.status_message = format!("Save failed: {}", e),
+            }
+        }
+    }
+
+    fn export_chain_bundle(&mut self) {
+        if self.busy || self.history.cursor() == 0 {
+            return;
+        }
+        let Some(src_report) = self.original_report.clone() else {
+            return;
+        };
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let ops = self.history.applied().to_vec();
+        self.busy = true;
+        self.progress = None;
+        self.status_message = "Exporting chain bundle…".to_string();
+        let _ = self.worker.tx.send(WorkerRequest::ExportChainBundle {
+            out_dir: dir,
+            source_report: src_report,
+            ops,
+        });
+    }
+
+    fn export_diff_png(&mut self) {
+        const DIFF_GAIN: f32 = 8.0;
+        let Some(current) = self.current_frame.as_ref().map(|f| &f.rgb) else {
+            return;
+        };
+        let baseline = self
+            .compare_rgb
+            .as_ref()
+            .or(self.original_img.as_ref())
+            .unwrap_or(current);
+        let diff = compute_amplified_diff(baseline, current, DIFF_GAIN);
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name("crust_diff_8x.png")
+            .add_filter("PNG image", &["png"])
+            .save_file()
+        {
+            match diff.save(&path) {
+                Ok(()) => {
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+                    self.status_message = format!("Saved Diff PNG {}", name);
+                }
+                Err(e) => {
+                    self.status_message = format!("Failed to save Diff PNG: {}", e);
+                }
+            }
+        }
+    }
+
+    fn export_ela_png(&mut self) {
+        const ELA_QUALITY: u8 = 90;
+        const ELA_GAIN: f32 = 15.0;
+        let Some(current) = self
+            .current_frame
+            .as_ref()
+            .map(|f| &f.rgb)
+            .or(self.original_img.as_ref())
+        else {
+            return;
+        };
+        let ela = match compute_ela(current, ELA_QUALITY, ELA_GAIN) {
+            Ok(img) => img,
+            Err(e) => {
+                self.status_message = format!("Failed to compute ELA: {}", e);
+                return;
+            }
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name("crust_ela_q90.png")
+            .add_filter("PNG image", &["png"])
+            .save_file()
+        {
+            match ela.save(&path) {
+                Ok(()) => {
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+                    self.status_message = format!("Saved ELA PNG {}", name);
+                }
+                Err(e) => {
+                    self.status_message = format!("Failed to save ELA PNG: {}", e);
+                }
             }
         }
     }
@@ -1326,6 +1413,44 @@ impl eframe::App for CrustApp {
                                             ui.close_menu();
                                             action = TopAction::ExportBundle;
                                         }
+                                        let can_chain_bundle =
+                                            !self.busy && self.history.cursor() > 0;
+                                        if ui
+                                            .add_enabled(
+                                                can_chain_bundle,
+                                                egui::Button::new("Export Chain Bundle"),
+                                            )
+                                            .on_hover_text(
+                                                "Export full chain timeline, recipe.json, manifest, contact sheet, and GIF",
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ExportChainBundle;
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .add_enabled(
+                                                can_copy,
+                                                egui::Button::new("Export Diff PNG"),
+                                            )
+                                            .on_hover_text("Save 8× amplified pixel difference PNG")
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ExportDiffPng;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                can_copy,
+                                                egui::Button::new("Export ELA PNG"),
+                                            )
+                                            .on_hover_text("Save Q90 Error Level Analysis PNG")
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ExportElaPng;
+                                        }
                                     });
                                     if ui
                                         .add_enabled(can_copy, egui::Button::new("Copy"))
@@ -1360,6 +1485,9 @@ impl eframe::App for CrustApp {
             TopAction::Copy => self.copy_final_to_clipboard(),
             TopAction::SaveFinal => self.save_final(),
             TopAction::ExportBundle => self.export_bundle(),
+            TopAction::ExportChainBundle => self.export_chain_bundle(),
+            TopAction::ExportDiffPng => self.export_diff_png(),
+            TopAction::ExportElaPng => self.export_ela_png(),
             TopAction::ToggleInspector => self.show_inspector = !self.show_inspector,
             TopAction::ResetView => self.canvas.reset_view(),
             TopAction::Clear => self.confirm_clear = true,

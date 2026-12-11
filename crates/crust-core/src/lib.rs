@@ -21,7 +21,9 @@ pub use codec::{
     roundtrip_png, roundtrip_webp, CodecFormat, EncodedFrame,
 };
 pub use color::{apply_matrix_mismatch, MatrixMismatch};
-pub use export::{export_lifecycle_bundle, export_route_bundle, ExportSummary};
+pub use export::{
+    export_chain_bundle, export_lifecycle_bundle, export_route_bundle, ExportSummary,
+};
 pub use fry::{run_fry, run_fry_with_preview, FryLevel, FryPassOutput, FryResult};
 pub use lifecycle::{
     run_lifecycle, run_lifecycle_with_preview, run_lifecycle_with_progress, LifecycleRun,

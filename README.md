@@ -88,8 +88,9 @@ crust route input.png --preset custom_route.json --bundle --out ./route_bundle
 # 4. Batch deep-fry an entire folder of images
 crust fry ./memes_in --level deepfried --out ./memes_out
 
-# 5. Replay a Chain Recipe JSON saved from crust-app (single file or batch directory)
+# 5. Replay a Chain Recipe JSON saved from crust-app (single file, batch dir, or --bundle)
 crust chain ./memes_in --recipe chain_recipe.json --out ./chained_out
+crust chain input.png --recipe chain_recipe.json --bundle --out ./chain_bundle
 
 # 6. Export amplified pixel difference and Error Level Analysis (ELA) maps
 crust diff input.png routed.jpg --gain 8.0 --out diff.png

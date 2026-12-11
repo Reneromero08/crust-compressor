@@ -1,4 +1,5 @@
 use crate::analyze::ForensicReport;
+use crate::chain::{ChainOp, ChainRecipe, ChainStepOutput};
 use crate::codec::roundtrip_jpeg;
 use crate::lifecycle::{LifecycleRun, Surface};
 use crate::resample::{resize_cap_long_edge, ResampleFilter};
@@ -46,6 +47,25 @@ struct RouteExportManifest {
     seed: u64,
     source: ForensicReport,
     hops: Vec<ManifestRouteHop>,
+}
+
+#[derive(Debug, Serialize)]
+struct ManifestChainStep {
+    step_index: usize,
+    label: String,
+    op: ChainOp,
+    filename: String,
+    format: String,
+    effective_quality: u8,
+    progressive: bool,
+    cumulative_ssim2: Option<f64>,
+    report: ForensicReport,
+}
+
+#[derive(Debug, Serialize)]
+struct ChainExportManifest {
+    source: ForensicReport,
+    steps: Vec<ManifestChainStep>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +204,103 @@ pub fn export_route_bundle(
         seed: run.seed,
         source: source_report.clone(),
         hops: manifest_hops,
+    };
+    let manifest_path = out_dir.join("manifest.json");
+    let manifest_json = serde_json::to_string_pretty(&manifest)?;
+    fs::write(&manifest_path, manifest_json).context("failed to write manifest.json")?;
+
+    let contact_sheet_path = out_dir.join("contact_sheet.jpg");
+    write_contact_sheet_frames(&contact_sheet_path, &frames)?;
+
+    let decay_gif_path = out_dir.join("decay.gif");
+    write_decay_gif_frames(&decay_gif_path, &frames)?;
+
+    Ok(ExportSummary {
+        out_dir: out_dir.to_path_buf(),
+        timeline_dir,
+        manifest_path,
+        contact_sheet_path,
+        decay_gif_path,
+        final_output_path,
+    })
+}
+
+fn sanitize_slug(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut prev_sep = false;
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "step".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Export a complete multi-operation chain bundle:
+/// - `timeline/01_<slug>.<ext>` ...
+/// - `recipe.json` (replayable ChainRecipe)
+/// - `manifest.json`
+/// - `contact_sheet.jpg`
+/// - `decay.gif`
+/// - `chain_final.<ext>`
+pub fn export_chain_bundle(
+    out_dir: &Path,
+    source_report: &ForensicReport,
+    steps: &[ChainStepOutput],
+) -> Result<ExportSummary> {
+    anyhow::ensure!(!steps.is_empty(), "cannot export an empty chain");
+
+    let timeline_dir = out_dir.join("timeline");
+    fs::create_dir_all(&timeline_dir).context("failed to create output timeline directory")?;
+
+    let mut manifest_steps = Vec::with_capacity(steps.len());
+    let mut frames: Vec<&RgbImage> = Vec::with_capacity(steps.len());
+
+    for (idx, step) in steps.iter().enumerate() {
+        let step_index = idx + 1;
+        let ext = step.frame.format.extension();
+        let slug = sanitize_slug(&step.label);
+        let filename = format!("{:02}_{}.{}", step_index, slug, ext);
+        let path = timeline_dir.join(&filename);
+        fs::write(&path, &step.frame.bytes)
+            .with_context(|| format!("failed to write chain step file {}", path.display()))?;
+
+        manifest_steps.push(ManifestChainStep {
+            step_index,
+            label: step.label.clone(),
+            op: step.op.clone(),
+            filename: format!("timeline/{}", filename),
+            format: ext.to_string(),
+            effective_quality: step.frame.quality,
+            progressive: step.frame.progressive,
+            cumulative_ssim2: step.cumulative_ssim2,
+            report: step.report.clone(),
+        });
+        frames.push(&step.frame.rgb);
+    }
+
+    let final_step = steps.last().expect("steps is non-empty");
+    let final_ext = final_step.frame.format.extension();
+    let final_output_path = out_dir.join(format!("chain_final.{}", final_ext));
+    fs::write(&final_output_path, &final_step.frame.bytes)
+        .with_context(|| format!("failed to write {}", final_output_path.display()))?;
+
+    let recipe = ChainRecipe::new(steps.iter().map(|s| s.op.clone()).collect());
+    let recipe_path = out_dir.join("recipe.json");
+    fs::write(&recipe_path, recipe.to_json_pretty()?).context("failed to write recipe.json")?;
+
+    let manifest = ChainExportManifest {
+        source: source_report.clone(),
+        steps: manifest_steps,
     };
     let manifest_path = out_dir.join("manifest.json");
     let manifest_json = serde_json::to_string_pretty(&manifest)?;
