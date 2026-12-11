@@ -1,10 +1,13 @@
 use crate::history::{HistoryOp, OpKind};
 use crust_core::{
-    analyze_image_with_ref, apply_caption_bake, export_chain_bundle, export_lifecycle_bundle,
-    export_route_bundle, recompress_to_target_kb, roundtrip_png, run_fry_with_preview,
-    run_lifecycle_with_preview, run_route_with_preview, AspectCrop, CaptionFont, CaptionSize,
-    CaptionStyle, ChainStepOutput, EncodedFrame, ExportSummary, ForensicReport, FryLevel,
+    analyze_image_with_ref, export_chain_bundle, export_lifecycle_bundle, export_route_bundle,
+    recompress_to_target_kb, run_fry_with_preview, run_lifecycle_with_preview,
+    run_route_with_preview, ChainStepOutput, EncodedFrame, ExportSummary, ForensicReport, FryLevel,
     FryResult, LifecycleRun, RouteRun, Surface,
+};
+#[cfg(feature = "caption")]
+use crust_core::{
+    apply_caption_bake, roundtrip_png, AspectCrop, CaptionFont, CaptionSize, CaptionStyle,
 };
 use image::RgbImage;
 use std::path::PathBuf;
@@ -76,6 +79,7 @@ pub enum WorkerRequest {
         level: FryLevel,
         seed: u64,
     },
+    #[cfg(feature = "caption")]
     RunCaption {
         job_id: u64,
         image: RgbImage,
@@ -129,6 +133,7 @@ pub enum WorkerResponse {
         job_id: u64,
         result: Result<FryResult, String>,
     },
+    #[cfg(feature = "caption")]
     Caption {
         job_id: u64,
         result: Result<ChainStepResult, String>,
@@ -289,6 +294,7 @@ impl WorkerHandle {
                             result: res,
                         }
                     }
+                    #[cfg(feature = "caption")]
                     WorkerRequest::RunCaption {
                         job_id,
                         image,
@@ -549,6 +555,7 @@ fn run_chain_ops(
                     report: res.report,
                 });
             }
+            #[cfg(feature = "caption")]
             OpKind::Caption {
                 text,
                 style,

@@ -3,8 +3,11 @@ use image::RgbImage;
 use serde::{Deserialize, Serialize};
 
 use crate::analyze::{analyze_image_with_ref, compute_ssimulacra2, ForensicReport};
+#[cfg(feature = "caption")]
 use crate::caption::{apply_caption_bake, AspectCrop, CaptionFont, CaptionSize, CaptionStyle};
-use crate::codec::{recompress_to_target_kb, roundtrip_png, EncodedFrame};
+#[cfg(feature = "caption")]
+use crate::codec::roundtrip_png;
+use crate::codec::{recompress_to_target_kb, EncodedFrame};
 use crate::fry::{run_fry, FryLevel};
 use crate::lifecycle::{run_lifecycle, Surface};
 use crate::route::run_route;
@@ -26,6 +29,7 @@ pub enum ChainOp {
         level: FryLevel,
         seed: u64,
     },
+    #[cfg(feature = "caption")]
     Caption {
         text: String,
         #[serde(default)]
@@ -56,6 +60,8 @@ impl ChainOp {
                 }
             }
             ChainOp::Fry { level, .. } => format!("Fry ({})", level.as_str()),
+            #[cfg(feature = "caption")]
+            #[cfg(feature = "caption")]
             ChainOp::Caption { style, .. } => format!("Caption ({})", style.as_str()),
             ChainOp::TargetKb { target_kb, .. } => format!("Cap ({target_kb} KB)"),
         }
@@ -145,6 +151,7 @@ pub fn run_chain(base_rgb: &RgbImage, ops: &[ChainOp]) -> Result<Vec<ChainStepOu
                 let res = run_fry(&current_rgb, *level, *seed)?;
                 (res.frame, res.report)
             }
+            #[cfg(feature = "caption")]
             ChainOp::Caption {
                 text,
                 style,
@@ -258,6 +265,8 @@ mod dna_tests {
     #[test]
     fn dna_code_roundtrip() {
         let recipe = ChainRecipe::new(vec![
+            #[cfg(feature = "caption")]
+            #[cfg(feature = "caption")]
             ChainOp::Caption {
                 text: "BOTTOM TEXT".to_string(),
                 style: CaptionStyle::ImpactOverlay,

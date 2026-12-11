@@ -8,6 +8,8 @@ license.workspace = true
 default = []
 # Optional fallback for minimal Linux setups without xdg-desktop-portal (requires libgtk-3-dev)
 gtk3 = ["rfd/gtk3"]
+# Experimental meme caption baker (disabled by default; enable with --features caption)
+caption = ["crust-core/caption"]
 
 [dependencies]
 anyhow.workspace = true

@@ -445,12 +445,9 @@ pub fn render_forensic_proof(
         canvas.put_pixel(x, footer_y, Rgb([28, 28, 32]));
     }
 
-    if let (Some(bold), Some(reg)) = (
-        crate::caption::embedded_bold_font(),
-        crate::caption::embedded_regular_font(),
-    ) {
+    if let (Some(bold), Some(reg)) = (proof_bold_font(), proof_regular_font()) {
         use ab_glyph::PxScale;
-        crate::caption::draw_text_line(
+        draw_proof_text(
             &mut canvas,
             &bold,
             PxScale::from(14.0),
@@ -458,9 +455,8 @@ pub fn render_forensic_proof(
             (pad + 8) as f32,
             "ORIGINAL SOURCE",
             [163, 163, 173],
-            None,
         );
-        crate::caption::draw_text_line(
+        draw_proof_text(
             &mut canvas,
             &bold,
             PxScale::from(14.0),
@@ -468,7 +464,6 @@ pub fn render_forensic_proof(
             (pad + 8) as f32,
             "PROCESSED OUTPUT",
             [157, 130, 214],
-            None,
         );
 
         let ssim = proc_report
@@ -485,7 +480,7 @@ pub fn render_forensic_proof(
             "CRUST v2.0 FORENSIC PROOF  ·  SSIM2 {}  ·  {}x{}  ·  {:.1} KB -> {:.1} KB  ·  {}  ·  BLOCK {:.2}",
             ssim, proc_report.width, proc_report.height, orig_kb, proc_kb, q, proc_report.blockiness
         );
-        crate::caption::draw_text_line(
+        draw_proof_text(
             &mut canvas,
             &bold,
             PxScale::from(15.0),
@@ -493,7 +488,6 @@ pub fn render_forensic_proof(
             (footer_y + 12) as f32,
             &line1,
             [232, 232, 234],
-            None,
         );
 
         let short_dna: String = if dna_code.len() > 78 {
@@ -502,7 +496,7 @@ pub fn render_forensic_proof(
             dna_code.to_string()
         };
         let line2 = format!("DNA: {}", short_dna);
-        crate::caption::draw_text_line(
+        draw_proof_text(
             &mut canvas,
             &reg,
             PxScale::from(13.0),
@@ -510,9 +504,148 @@ pub fn render_forensic_proof(
             (footer_y + 36) as f32,
             &line2,
             [104, 104, 115],
-            None,
         );
     }
 
     Ok(canvas)
+}
+
+/// Generates a crisp 800×600 darkroom test chart (smooth sky gradient, 4:2:0 chroma saturation
+/// bars, high-frequency 8px checkerboard for DCT ringing, and a radial sunburst) with zero font overhead.
+pub fn generate_sample_crust_image() -> RgbImage {
+    let (w, h) = (800u32, 600u32);
+    let mut img = RgbImage::new(w, h);
+
+    for y in 0..h {
+        let ny = y as f32 / h as f32;
+        for x in 0..w {
+            let (mut r, mut g, mut b) = if ny < 0.62 {
+                let t = ny / 0.62;
+                (
+                    (28.0 + t * 185.0) as u8,
+                    (34.0 + t * 96.0) as u8,
+                    (74.0 + (1.0 - t) * 110.0) as u8,
+                )
+            } else {
+                let t = (ny - 0.62) / 0.38;
+                (
+                    (24.0 + t * 18.0) as u8,
+                    (24.0 + t * 18.0) as u8,
+                    (28.0 + t * 22.0) as u8,
+                )
+            };
+
+            // Sharp high-frequency chroma bars along bottom band (exposes 4:2:0 subsampling)
+            if (500..560).contains(&y) && (40..760).contains(&x) {
+                let bar = ((x - 40) / 90) % 8;
+                let cols: [[u8; 3]; 8] = [
+                    [235, 52, 52],
+                    [240, 168, 36],
+                    [235, 225, 48],
+                    [52, 196, 98],
+                    [44, 178, 224],
+                    [82, 92, 232],
+                    [168, 72, 218],
+                    [238, 238, 242],
+                ];
+                let c = cols[bar as usize];
+                r = c[0];
+                g = c[1];
+                b = c[2];
+            }
+
+            // Crisp glowing sun disc
+            let dx = x as f32 - 580.0;
+            let dy = y as f32 - 190.0;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist < 74.0 {
+                r = 250;
+                g = 224;
+                b = 160;
+            } else if dist < 96.0 {
+                let glow = 1.0 - (dist - 74.0) / 22.0;
+                r = (r as f32 + glow * 85.0).min(255.0) as u8;
+                g = (g as f32 + glow * 60.0).min(255.0) as u8;
+                b = (b as f32 + glow * 25.0).min(255.0) as u8;
+            }
+
+            // Fine 8px checkerboard patch in upper-left (exposes DCT ringing & blockiness)
+            if (40..168).contains(&x) && (40..168).contains(&y) {
+                let checker = ((x / 8) + (y / 8)) % 2 == 0;
+                if checker {
+                    r = 240;
+                    g = 240;
+                    b = 244;
+                } else {
+                    r = 16;
+                    g = 16;
+                    b = 20;
+                }
+            }
+
+            img.put_pixel(x, y, image::Rgb([r, g, b]));
+        }
+    }
+
+    // High-contrast stepped luma ramp across middle band (exposes posterization & banding)
+    for y in 235..295 {
+        for x in 40..440 {
+            let step = ((x - 40) / 50) as u8;
+            let v = 24u8.saturating_add(step.saturating_mul(31));
+            img.put_pixel(x, y, image::Rgb([v, v, v]));
+        }
+    }
+    img
+}
+
+fn proof_bold_font() -> Option<ab_glyph::FontRef<'static>> {
+    ab_glyph::FontRef::try_from_slice(include_bytes!("../../../assets/fonts/IBMPlexSans-Bold.ttf"))
+        .ok()
+}
+
+fn proof_regular_font() -> Option<ab_glyph::FontRef<'static>> {
+    ab_glyph::FontRef::try_from_slice(include_bytes!(
+        "../../../assets/fonts/IBMPlexSans-Regular.ttf"
+    ))
+    .ok()
+}
+
+fn draw_proof_text(
+    img: &mut RgbImage,
+    font: &ab_glyph::FontRef<'_>,
+    scale: ab_glyph::PxScale,
+    x: f32,
+    y: f32,
+    text: &str,
+    color: [u8; 3],
+) {
+    use ab_glyph::{point, Font, ScaleFont};
+    let scaled = font.as_scaled(scale);
+    let mut caret = x;
+    let baseline = y + scaled.ascent();
+    let (w, h) = img.dimensions();
+    let mut prev: Option<ab_glyph::GlyphId> = None;
+    for ch in text.chars() {
+        let gid = scaled.glyph_id(ch);
+        if let Some(p) = prev {
+            caret += scaled.kern(p, gid);
+        }
+        prev = Some(gid);
+        let glyph = gid.with_scale_and_position(scale, point(caret, baseline));
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|gx, gy, cov| {
+                let px = bounds.min.x as i32 + gx as i32;
+                let py = bounds.min.y as i32 + gy as i32;
+                if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                    let a = cov.clamp(0.0, 1.0);
+                    let dst = img.get_pixel_mut(px as u32, py as u32);
+                    for c in 0..3 {
+                        dst[c] = (dst[c] as f32 * (1.0 - a) + color[c] as f32 * a).round() as u8;
+                    }
+                }
+            });
+        }
+        caret += scaled.h_advance(gid);
+    }
 }

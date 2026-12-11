@@ -63,6 +63,7 @@ impl SavedPreset {
             Self {
                 name: "Nuclear Deep-Fry".to_string(),
                 ops: vec![
+                    #[cfg(feature = "caption")]
                     OpKind::Caption {
                         text: "BOTTOM TEXT".to_string(),
                         style: crust_core::CaptionStyle::ImpactOverlay,

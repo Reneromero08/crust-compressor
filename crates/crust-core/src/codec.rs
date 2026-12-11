@@ -405,7 +405,7 @@ mod target_kb_tests {
 
     #[test]
     fn target_kb_squeeze_respects_budget() {
-        let img = crate::caption::generate_sample_crust_image();
+        let img = crate::export::generate_sample_crust_image();
         let squeezed = recompress_to_target_kb(&img, 25, false).expect("target kb");
         assert!(squeezed.bytes.len() <= 25 * 1024);
     }

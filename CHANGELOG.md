@@ -2,6 +2,22 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.2.0] - 2026-12-11
+
+### Added
+- Optional `caption` feature for the experimental meme caption baker; enable with
+  `--features caption`. Disabled by default.
+- Clipboard file-path paste and command-line image loading.
+- Sample test-chart generator in the export module.
+
+### Fixed
+- Wayland drag-and-drop guidance in the empty canvas state (XWayland note).
+
+### Changed
+- Caption code is feature-gated so default builds stay lean.
+
+---
+
 ## [2.1.0] - 2026-12-11
 
 ### Added

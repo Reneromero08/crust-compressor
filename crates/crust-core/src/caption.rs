@@ -397,119 +397,13 @@ fn blend_pixel(img: &mut RgbImage, x: i32, y: i32, fg: [u8; 3], alpha: f32) {
     img.put_pixel(ux, uy, Rgb([r, g, b]));
 }
 
-/// Generates a crisp 800×600 darkroom test image (high-contrast edges, smooth skin/sky gradients,
-/// chroma saturation bars, and sharp typography) ideal for immediate compression auditioning.
-pub fn generate_sample_crust_image() -> RgbImage {
-    let (w, h) = (800u32, 600u32);
-    let mut img = RgbImage::new(w, h);
-
-    for y in 0..h {
-        let ny = y as f32 / h as f32;
-        for x in 0..w {
-            let nx = x as f32 / w as f32;
-            // Warm sunset-to-slate sky gradient + dark studio floor
-            let (mut r, mut g, mut b) = if ny < 0.62 {
-                let t = ny / 0.62;
-                (
-                    (28.0 + t * 185.0) as u8,
-                    (34.0 + t * 96.0) as u8,
-                    (74.0 + (1.0 - t) * 110.0) as u8,
-                )
-            } else {
-                let t = (ny - 0.62) / 0.38;
-                (
-                    (24.0 + t * 18.0) as u8,
-                    (24.0 + t * 18.0) as u8,
-                    (28.0 + t * 22.0) as u8,
-                )
-            };
-
-            // Sharp high-frequency chroma bars along bottom band (exposes 4:2:0 subsampling)
-            if (500..560).contains(&y) && (40..760).contains(&x) {
-                let bar = ((x - 40) / 90) % 8;
-                let cols: [[u8; 3]; 8] = [
-                    [235, 52, 52],
-                    [240, 168, 36],
-                    [235, 225, 48],
-                    [52, 196, 98],
-                    [44, 178, 224],
-                    [82, 92, 232],
-                    [168, 72, 218],
-                    [238, 238, 242],
-                ];
-                let c = cols[bar as usize];
-                r = c[0];
-                g = c[1];
-                b = c[2];
-            }
-
-            // Crisp glowing sun disc + diagonal architectural grid
-            let dx = x as f32 - 580.0;
-            let dy = y as f32 - 190.0;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist < 74.0 {
-                r = 250;
-                g = 224;
-                b = 160;
-            } else if dist < 96.0 {
-                let glow = 1.0 - (dist - 74.0) / 22.0;
-                r = (r as f32 + glow * 85.0).min(255.0) as u8;
-                g = (g as f32 + glow * 60.0).min(255.0) as u8;
-                b = (b as f32 + glow * 25.0).min(255.0) as u8;
-            }
-
-            // Fine 16px checkerboard patch in upper-left (exposes DCT ringing & Mosquito noise)
-            if (40..168).contains(&x) && (40..168).contains(&y) {
-                let checker = ((x / 8) + (y / 8)) % 2 == 0;
-                if checker {
-                    r = 240;
-                    g = 240;
-                    b = 244;
-                } else {
-                    r = 16;
-                    g = 16;
-                    b = 20;
-                }
-            }
-
-            let _ = nx;
-            img.put_pixel(x, y, Rgb([r, g, b]));
-        }
-    }
-
-    if let Some(bold) = embedded_bold_font() {
-        draw_text_line(
-            &mut img,
-            &bold,
-            PxScale::from(46.0),
-            40.0,
-            235.0,
-            "CRUST TEST CHART",
-            [250, 250, 252],
-            Some(([10, 10, 14], 3)),
-        );
-        draw_text_line(
-            &mut img,
-            &bold,
-            PxScale::from(22.0),
-            40.0,
-            296.0,
-            "8x8 DCT RINGING · 4:2:0 CHROMA BLEED · SSIM2",
-            [225, 225, 232],
-            Some(([10, 10, 14], 2)),
-        );
-    }
-
-    img
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn caption_topbar_and_impact_bake_cleanly() {
-        let base = generate_sample_crust_image();
+        let base = crate::export::generate_sample_crust_image();
         let top = apply_caption_bake(
             &base,
             "WHEN THE JPEG HITS GEN 16",

@@ -81,13 +81,32 @@ impl CanvasState {
             processed_tex.or(compare_tex)
         };
         let Some(display_tex) = active_tex else {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Drop an image, paste (Ctrl/Cmd+V), click Open, or click Sample",
-                FontId::new(theme::FS, FontFamily::Proportional),
-                theme::TEXT_DIM,
-            );
+            let on_wayland =
+                cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some();
+            if on_wayland {
+                painter.text(
+                    egui::pos2(rect.center().x, rect.center().y - 10.0),
+                    egui::Align2::CENTER_CENTER,
+                    "Click Open, Paste (Ctrl+V), or Sample",
+                    FontId::new(theme::FS, FontFamily::Proportional),
+                    theme::TEXT_DIM,
+                );
+                painter.text(
+                    egui::pos2(rect.center().x, rect.center().y + 12.0),
+                    egui::Align2::CENTER_CENTER,
+                    "Wayland DnD requires XWayland (launch with WAYLAND_DISPLAY= crust-app)",
+                    FontId::new(theme::FS_SM, FontFamily::Proportional),
+                    theme::TEXT_OFF,
+                );
+            } else {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Drop an image, paste (Ctrl/Cmd+V), click Open, or click Sample",
+                    FontId::new(theme::FS, FontFamily::Proportional),
+                    theme::TEXT_DIM,
+                );
+            }
             return None;
         };
 

@@ -1,7 +1,6 @@
-use crust_core::{
-    all_profiles, AspectCrop, CaptionFont, CaptionSize, CaptionStyle, ForensicReport, FryLevel,
-    Surface,
-};
+use crust_core::{all_profiles, ForensicReport, FryLevel, Surface};
+#[cfg(feature = "caption")]
+use crust_core::{AspectCrop, CaptionFont, CaptionSize, CaptionStyle};
 use egui::{
     Align2, Color32, FontFamily, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2,
@@ -26,6 +25,7 @@ pub enum AppMode {
     Lifecycle,
     CustomRoute,
     DeepFry,
+    #[cfg(feature = "caption")]
     Caption,
 }
 
@@ -34,6 +34,7 @@ pub enum SidebarAction {
     RunLifecycle,
     RunRoute,
     RunFry,
+    #[cfg(feature = "caption")]
     RunCaption,
     Cancel,
     SaveChainRecipe,
@@ -59,10 +60,15 @@ pub struct SidebarParams<'a> {
     pub fry_level: &'a mut FryLevel,
     pub generations: &'a mut u8,
     pub target_kb: &'a mut Option<u32>,
+    #[cfg(feature = "caption")]
     pub caption_text: &'a mut String,
+    #[cfg(feature = "caption")]
     pub caption_style: &'a mut CaptionStyle,
+    #[cfg(feature = "caption")]
     pub caption_font: &'a mut CaptionFont,
+    #[cfg(feature = "caption")]
     pub caption_size: &'a mut CaptionSize,
+    #[cfg(feature = "caption")]
     pub aspect_crop: &'a mut AspectCrop,
     pub has_image: bool,
     pub busy: bool,
@@ -84,10 +90,15 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
         fry_level,
         generations,
         target_kb,
+        #[cfg(feature = "caption")]
         caption_text,
+        #[cfg(feature = "caption")]
         caption_style,
+        #[cfg(feature = "caption")]
         caption_font,
+        #[cfg(feature = "caption")]
         caption_size,
+        #[cfg(feature = "caption")]
         aspect_crop,
         has_image,
         busy,
@@ -151,6 +162,7 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                             "Apply Deep-Fry"
                         }
                     }
+                    #[cfg(feature = "caption")]
                     AppMode::Caption => "Bake Caption",
                 };
                 let response = ui.add_sized(
@@ -168,6 +180,7 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                         AppMode::Lifecycle => SidebarAction::RunLifecycle,
                         AppMode::CustomRoute => SidebarAction::RunRoute,
                         AppMode::DeepFry => SidebarAction::RunFry,
+                        #[cfg(feature = "caption")]
                         AppMode::Caption => SidebarAction::RunCaption,
                     };
                 }
@@ -261,71 +274,86 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                                 let hop_count = route_hops.len();
                                 for (i, hop_id) in route_hops.iter().enumerate() {
                                     let (row_rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(inner_w, 22.0),
+                                        Vec2::new(inner_w, 24.0),
                                         Sense::hover(),
                                     );
-                                    let btn = 20.0;
-                                    let gap = 3.0;
-                                    let controls_w = btn * 3.0 + gap * 2.0;
-                                    let label_rect = Rect::from_min_max(
+                                    let btn = 20.0_f32;
+                                    let gap = 3.0_f32;
+                                    let right_pad = 2.0_f32;
+                                    let controls_w = btn * 3.0 + gap * 2.0 + right_pad;
+                                    let label_clip = Rect::from_min_max(
                                         row_rect.min,
                                         egui::pos2(
-                                            (row_rect.right() - controls_w - gap)
-                                                .max(row_rect.left()),
+                                            (row_rect.right() - controls_w - 6.0)
+                                                .max(row_rect.left() + 24.0),
                                             row_rect.bottom(),
                                         ),
                                     );
-                                    let controls_rect = Rect::from_min_max(
-                                        egui::pos2(row_rect.right() - controls_w, row_rect.top()),
-                                        row_rect.max,
+                                    ui.painter().with_clip_rect(label_clip).text(
+                                        egui::pos2(row_rect.left() + 2.0, row_rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        format!("{}. {}", i + 1, hop_id),
+                                        FontId::new(FS, FontFamily::Proportional),
+                                        TEXT_MID,
                                     );
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().max_rect(label_rect).layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                        ),
-                                        |ui| {
-                                            ui.set_clip_rect(label_rect.intersect(ui.clip_rect()));
-                                            ui.add(
-                                                Label::new(
-                                                    RichText::new(format!("{}. {}", i + 1, hop_id))
-                                                        .size(FS)
-                                                        .color(TEXT_MID),
-                                                )
-                                                .truncate(),
-                                            );
-                                        },
-                                    );
-                                    ui.scope_builder(
-                                        egui::UiBuilder::new().max_rect(controls_rect).layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                        ),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = gap;
-                                            if ui
-                                                .add_sized([btn, btn], egui::Button::new("↑"))
-                                                .on_hover_text("Move up")
-                                                .clicked()
-                                                && i > 0
-                                            {
-                                                move_up = Some(i);
+
+                                    let top_y = (row_rect.center().y - btn * 0.5).round();
+                                    let x0 = (row_rect.right() - controls_w).round();
+
+                                    // Exact subpixel-aligned micro-buttons (↑, ↓, ×)
+                                    let specs = [
+                                        (0usize, "↑", "Move up", i > 0),
+                                        (1usize, "↓", "Move down", i + 1 < hop_count),
+                                        (2usize, "×", "Remove hop", true),
+                                    ];
+                                    for (slot, glyph, tip, enabled) in specs {
+                                        let r = Rect::from_min_size(
+                                            egui::pos2(x0 + slot as f32 * (btn + gap), top_y),
+                                            Vec2::splat(btn),
+                                        );
+                                        let resp = ui
+                                            .interact(
+                                                r,
+                                                ui.id().with(("hop_btn", i, slot)),
+                                                Sense::click(),
+                                            )
+                                            .on_hover_text(tip);
+                                        let hovered = enabled && resp.hovered();
+                                        ui.painter().rect_filled(
+                                            r,
+                                            0.0,
+                                            if hovered { BG_CONTROL } else { BG_PANEL },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            r,
+                                            0.0,
+                                            Stroke::new(
+                                                1.0_f32,
+                                                if hovered { LINE_STRONG } else { LINE },
+                                            ),
+                                            StrokeKind::Inside,
+                                        );
+                                        ui.painter().text(
+                                            r.center(),
+                                            Align2::CENTER_CENTER,
+                                            glyph,
+                                            FontId::new(11.0, FontFamily::Proportional),
+                                            if !enabled {
+                                                TEXT_OFF
+                                            } else if hovered {
+                                                TEXT
+                                            } else {
+                                                TEXT_MID
+                                            },
+                                        );
+                                        if enabled && resp.clicked() {
+                                            match slot {
+                                                0 => move_up = Some(i),
+                                                1 => move_down = Some(i),
+                                                _ => remove_idx = Some(i),
                                             }
-                                            if ui
-                                                .add_sized([btn, btn], egui::Button::new("↓"))
-                                                .on_hover_text("Move down")
-                                                .clicked()
-                                                && i + 1 < hop_count
-                                            {
-                                                move_down = Some(i);
-                                            }
-                                            if ui
-                                                .add_sized([btn, btn], egui::Button::new("×"))
-                                                .on_hover_text("Remove hop")
-                                                .clicked()
-                                            {
-                                                remove_idx = Some(i);
-                                            }
-                                        },
-                                    );
+                                        }
+                                    }
                                 }
                             }
 
@@ -377,6 +405,7 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                             ui.add_space(6.0);
                             seed_row(ui, seed, hints_enabled);
                         }
+                        #[cfg(feature = "caption")]
                         AppMode::Caption => {
                             let lbl = ui.label(theme::dim("Caption Text"));
                             theme::with_hint(
@@ -676,73 +705,20 @@ fn generations_and_target_kb_controls(
 }
 
 fn mode_selector(ui: &mut Ui, mode: &mut AppMode) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, BG_CANVAS);
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
-
-    let cell_width = rect.width() / 4.0;
-    let hovered_cell = response.hover_pos().and_then(|p| {
-        if rect.contains(p) {
-            Some(((p.x - rect.left()) / cell_width).floor().clamp(0.0, 3.0) as usize)
-        } else {
-            None
-        }
-    });
-
-    let modes = [
-        AppMode::Lifecycle,
-        AppMode::CustomRoute,
-        AppMode::DeepFry,
-        AppMode::Caption,
+    #[cfg(feature = "caption")]
+    let items: &[(AppMode, &str)] = &[
+        (AppMode::Lifecycle, "Life"),
+        (AppMode::CustomRoute, "Route"),
+        (AppMode::DeepFry, "Fry"),
+        (AppMode::Caption, "Caption"),
     ];
-    let labels = ["Life", "Route", "Fry", "Caption"];
-
-    for (i, (candidate, label)) in modes.iter().zip(labels).enumerate() {
-        let cell = Rect::from_min_size(
-            egui::pos2(rect.left() + i as f32 * cell_width, rect.top()),
-            Vec2::new(cell_width, rect.height()),
-        );
-        let active = *mode == *candidate;
-        if active {
-            painter.rect_filled(cell, 0.0, BG_SURFACE);
-        } else if hovered_cell == Some(i) {
-            painter.rect_filled(cell, 0.0, BG_CONTROL);
-        }
-        if active {
-            painter.rect_filled(
-                Rect::from_min_max(egui::pos2(cell.left(), cell.bottom() - 1.5), cell.max),
-                0.0,
-                TEXT,
-            );
-        }
-        if i > 0 {
-            painter.vline(cell.left(), cell.y_range(), Stroke::new(1.0_f32, LINE));
-        }
-        painter.text(
-            cell.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::new(
-                11.0,
-                if active {
-                    theme::medium_family()
-                } else {
-                    FontFamily::Proportional
-                },
-            ),
-            if active { TEXT } else { TEXT_DIM },
-        );
-    }
-
-    if response.clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let index = ((pos.x - rect.left()) / cell_width).floor().clamp(0.0, 3.0) as usize;
-            *mode = modes[index];
-        }
-    }
-    response
+    #[cfg(not(feature = "caption"))]
+    let items: &[(AppMode, &str)] = &[
+        (AppMode::Lifecycle, "Life"),
+        (AppMode::CustomRoute, "Route"),
+        (AppMode::DeepFry, "Fry"),
+    ];
+    theme::segmented_bar(ui, mode, items, 28.0)
 }
 
 fn seed_row(ui: &mut Ui, seed: &mut u64, hints_enabled: bool) {

@@ -10,9 +10,11 @@ use canvas::{CanvasState, InspectMode};
 use crust_core::{
     all_profiles, analyze_image, composite_rgba_pixel, compute_amplified_diff, compute_ela,
     compute_ssimulacra2, decode_image_bytes, extract_channel_view, generate_sample_crust_image,
-    render_forensic_proof, roundtrip_png, AspectCrop, CaptionFont, CaptionSize, CaptionStyle,
-    ChannelView, EncodedFrame, ForensicReport, FryLevel, LifecycleRun, RouteRun, Surface,
+    render_forensic_proof, roundtrip_png, ChannelView, EncodedFrame, ForensicReport, FryLevel,
+    LifecycleRun, RouteRun, Surface,
 };
+#[cfg(feature = "caption")]
+use crust_core::{AspectCrop, CaptionFont, CaptionSize, CaptionStyle};
 use eframe::egui;
 use history::{ChainRecipe, CompactFrame, CompareTarget, HistoryOp, OpKind, OpStack, SavedPreset};
 use image::RgbImage;
@@ -167,10 +169,15 @@ struct CrustApp {
     generations: u8,
     target_kb: Option<u32>,
 
+    #[cfg(feature = "caption")]
     caption_text: String,
+    #[cfg(feature = "caption")]
     caption_style: CaptionStyle,
+    #[cfg(feature = "caption")]
     caption_font: CaptionFont,
+    #[cfg(feature = "caption")]
     caption_size: CaptionSize,
+    #[cfg(feature = "caption")]
     aspect_crop: AspectCrop,
 
     original_img: Option<RgbImage>,
@@ -252,10 +259,15 @@ impl CrustApp {
             fry_level: FryLevel::Classic,
             generations: 1,
             target_kb: None,
+            #[cfg(feature = "caption")]
             caption_text: "WHEN THE JPEG HITS GEN 16".to_string(),
+            #[cfg(feature = "caption")]
             caption_style: CaptionStyle::TopBar,
+            #[cfg(feature = "caption")]
             caption_font: CaptionFont::Bold,
+            #[cfg(feature = "caption")]
             caption_size: CaptionSize::Medium,
+            #[cfg(feature = "caption")]
             aspect_crop: AspectCrop::Original,
             original_img: None,
             original_report: None,
@@ -308,6 +320,7 @@ impl CrustApp {
                 .map(|value| match value.as_str() {
                     "lifecycle" => AppMode::Lifecycle,
                     "route" => AppMode::CustomRoute,
+                    #[cfg(feature = "caption")]
                     "caption" => AppMode::Caption,
                     _ => AppMode::DeepFry,
                 }),
@@ -322,7 +335,15 @@ impl CrustApp {
             app.canvas.pixel_peep = true;
             app.last_pixel_peep = true;
         }
-        if let Some(path) = std::env::var_os("CRUST_UI_IMAGE").map(PathBuf::from) {
+        if let Some(path) = std::env::var_os("CRUST_UI_IMAGE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::args_os()
+                    .nth(1)
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_file())
+            })
+        {
             app.load_image_from_path(&cc.egui_ctx, path);
         }
         if let Ok(seed) = std::env::var("CRUST_UI_SEED") {
@@ -453,6 +474,7 @@ impl CrustApp {
                 self.fry_level = *level;
                 self.seed = *seed;
             }
+            #[cfg(feature = "caption")]
             OpKind::Caption {
                 text,
                 style,
@@ -1130,7 +1152,15 @@ impl CrustApp {
                 self.set_loaded_image(ctx, img, bytes, Some("clipboard.png".to_string()), label);
             }
             Err(err) => {
-                self.status_message = format!("Clipboard paste failed: {}", err);
+                if let Some(path) = arboard::Clipboard::new()
+                    .ok()
+                    .and_then(|mut cb| cb.get_text().ok())
+                    .and_then(|txt| parse_clipboard_file_path(&txt))
+                {
+                    self.load_image_from_path(ctx, path);
+                } else {
+                    self.status_message = format!("Clipboard paste failed: {}", err);
+                }
             }
         }
     }
@@ -1290,6 +1320,7 @@ impl CrustApp {
                     seed: self.seed,
                 });
             }
+            #[cfg(feature = "caption")]
             AppMode::Caption => {
                 self.progress = Some((0, 1, "Baking caption…".to_string()));
                 self.status_message = "Baking meme caption…".to_string();
@@ -1657,6 +1688,7 @@ impl CrustApp {
                         }
                     }
                 }
+                #[cfg(feature = "caption")]
                 WorkerResponse::Caption { job_id, result } => {
                     if self.active_job_id != Some(job_id) {
                         continue;
@@ -1856,15 +1888,26 @@ impl eframe::App for CrustApp {
             })
         };
 
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone())
-                .collect()
-        });
-        if let Some(first_path) = dropped.into_iter().next() {
-            self.load_image_from_path(ctx, first_path);
+        let dropped_files: Vec<egui::DroppedFile> = ctx.input(|i| i.raw.dropped_files.clone());
+        if let Some(first) = dropped_files.into_iter().next() {
+            if let Some(path) = first.path {
+                self.load_image_from_path(ctx, path);
+            } else if let Some(bytes) = first.bytes {
+                let name = if first.name.is_empty() {
+                    "dropped_image".to_string()
+                } else {
+                    first.name
+                };
+                match decode_image_bytes(&bytes) {
+                    Ok(img) => {
+                        let label = format!("Loaded {} ({}×{})", name, img.width(), img.height());
+                        self.set_loaded_image(ctx, img, bytes.to_vec(), Some(name), label);
+                    }
+                    Err(e) => {
+                        self.status_message = format!("Drop decode failed: {e:#}");
+                    }
+                }
+            }
         }
 
         let screen_width = ctx.screen_rect().width();
@@ -2575,10 +2618,15 @@ impl eframe::App for CrustApp {
                         fry_level: &mut self.fry_level,
                         generations: &mut self.generations,
                         target_kb: &mut self.target_kb,
+                        #[cfg(feature = "caption")]
                         caption_text: &mut self.caption_text,
+                        #[cfg(feature = "caption")]
                         caption_style: &mut self.caption_style,
+                        #[cfg(feature = "caption")]
                         caption_font: &mut self.caption_font,
+                        #[cfg(feature = "caption")]
                         caption_size: &mut self.caption_size,
+                        #[cfg(feature = "caption")]
                         aspect_crop: &mut self.aspect_crop,
                         has_image: self.original_img.is_some(),
                         busy: self.busy,
@@ -2702,6 +2750,7 @@ impl eframe::App for CrustApp {
                     }
                 }
             }
+            #[cfg(feature = "caption")]
             SidebarAction::RunCaption => {
                 if let Some(img) = self.active_input_rgb() {
                     let (job_id, _cancel, _preview_slot) = self.begin_job();
@@ -3138,4 +3187,45 @@ fn env_flag(key: &str) -> Option<bool> {
         "0" | "false" | "no" | "off" => Some(false),
         _ => Some(true),
     }
+}
+
+fn parse_clipboard_file_path(text: &str) -> Option<PathBuf> {
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line == "copy" || line == "cut" {
+            continue;
+        }
+        let candidate = if let Some(rest) = line.strip_prefix("file://") {
+            let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+            percent_decode_path(path_part)
+        } else {
+            line.to_string()
+        };
+        let pb = PathBuf::from(&candidate);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    None
+}
+
+fn percent_decode_path(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
