@@ -8,6 +8,8 @@ Cross-platform (Linux, macOS, Windows) **event-driven internet image lifecycle s
 
 Unlike filter apps that fake compression artifacts with overlays, every stage in `crust` performs a **real encode → decode round-trip** (JPEG 4:2:0 baseline/progressive, lossy VP8 WebP, pure-Rust AV1/AVIF, or PNG), combined with authentic resampling kernels, 1 px DCT grid slips, Display-P3 ICC stripping, BT.601 ↔ BT.709 matrix mismatches, mobile DPR scaling, and localized 8 px macroblock corruption.
 
+<img width="1920" height="1080" alt="Screenshot From 2026-12-11 16-28-48" src="https://github.com/user-attachments/assets/d689fa6f-405a-478c-8c77-e2fac2737d81" />
+
 > Want to see how every codec, platform profile, lifecycle stage, and forensic metric works under the hood? Read **[COMPRESSIONS.md](COMPRESSIONS.md)**.
 
 ---
