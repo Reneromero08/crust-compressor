@@ -44,7 +44,6 @@ pub enum OpKind {
 #[derive(Debug, Clone)]
 pub struct HistoryOp {
     pub label: String,
-    #[allow(dead_code)] // serialized into chain recipes in a later step
     pub kind: OpKind,
     pub output: CompactFrame,
     pub report: ForensicReport,

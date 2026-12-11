@@ -117,6 +117,7 @@ struct CrustApp {
     active_job_id: Option<u64>,
     active_cancel: Option<Arc<AtomicBool>>,
     active_preview: Option<PreviewSlot>,
+    pending_seed: u64,
 
     lifecycle_run: Option<LifecycleRun>,
     scrub_stage: usize,
@@ -164,6 +165,7 @@ impl CrustApp {
             active_job_id: None,
             active_cancel: None,
             active_preview: None,
+            pending_seed: 7,
             lifecycle_run: None,
             scrub_stage: 0,
             route_run: None,
@@ -191,6 +193,22 @@ impl CrustApp {
     fn begin_job(&mut self) -> (u64, Arc<AtomicBool>, PreviewSlot) {
         let job_id = self.next_job_id;
         self.next_job_id += 1;
+        self.pending_seed = self.seed;
+        // While a job is live-previewing, its input is the current stack top.
+        // Freeze that as the Previous baseline now, because the new op is not
+        // pushed onto the history until the terminal response.
+        if matches!(self.compare_target, CompareTarget::Previous)
+            && self.history.current().is_some()
+        {
+            self.compare_tex = self
+                .processed_tex
+                .clone()
+                .or_else(|| self.original_tex.clone());
+            self.compare_report = self
+                .current_report
+                .clone()
+                .or_else(|| self.original_report.clone());
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let preview_slot: PreviewSlot = Arc::new(Mutex::new(None));
         self.active_job_id = Some(job_id);
@@ -215,21 +233,28 @@ impl CrustApp {
 
     fn sync_view_to_cursor(&mut self, ctx: &egui::Context) {
         if let Some(op) = self.history.current() {
-            if let Ok(rgb) = op.output.decode_rgb() {
-                self.current_frame = Some(EncodedFrame {
-                    rgb: rgb.clone(),
-                    bytes: op.output.bytes.clone(),
-                    format: op.output.format,
-                    quality: op.output.quality,
-                    progressive: op.output.progressive,
-                });
-                self.current_report = Some(op.report.clone());
-                self.processed_tex = Some(rgb_to_texture(
-                    ctx,
-                    "processed",
-                    &rgb,
-                    self.canvas.pixel_peep,
-                ));
+            match op.output.decode_rgb() {
+                Ok(rgb) => {
+                    self.current_frame = Some(EncodedFrame {
+                        rgb: rgb.clone(),
+                        bytes: op.output.bytes.clone(),
+                        format: op.output.format,
+                        quality: op.output.quality,
+                        progressive: op.output.progressive,
+                    });
+                    self.current_report = Some(op.report.clone());
+                    self.processed_tex = Some(rgb_to_texture(
+                        ctx,
+                        "processed",
+                        &rgb,
+                        self.canvas.pixel_peep,
+                    ));
+                }
+                Err(e) => {
+                    self.current_frame = None;
+                    self.processed_tex = None;
+                    self.status_message = format!("History decode failed: {e}");
+                }
             }
         } else {
             self.current_frame = None;
@@ -241,11 +266,16 @@ impl CrustApp {
             && self.history.previous().is_some();
         if use_previous {
             if let Some(prev) = self.history.previous() {
-                if let Ok(rgb) = prev.output.decode_rgb() {
-                    self.compare_tex =
-                        Some(rgb_to_texture(ctx, "compare", &rgb, self.canvas.pixel_peep));
-                    self.compare_report = Some(prev.report.clone());
-                    return;
+                match prev.output.decode_rgb() {
+                    Ok(rgb) => {
+                        self.compare_tex =
+                            Some(rgb_to_texture(ctx, "compare", &rgb, self.canvas.pixel_peep));
+                        self.compare_report = Some(prev.report.clone());
+                        return;
+                    }
+                    Err(e) => {
+                        self.status_message = format!("Compare decode failed: {e}");
+                    }
                 }
             }
         }
@@ -615,7 +645,11 @@ impl CrustApp {
                             self.history.push(HistoryOp {
                                 label: format!("Route ({} hops)", run.hops.len()),
                                 kind: OpKind::Route {
-                                    profiles: self.route_hops.clone(),
+                                    profiles: run
+                                        .hops
+                                        .iter()
+                                        .map(|hop| hop.profile_id.clone())
+                                        .collect(),
                                     seed: run.seed,
                                 },
                                 output: CompactFrame::from_encoded(&final_hop.frame),
@@ -658,7 +692,7 @@ impl CrustApp {
                                 label: format!("Fry ({})", res.level.as_str()),
                                 kind: OpKind::Fry {
                                     level: res.level,
-                                    seed: self.seed,
+                                    seed: self.pending_seed,
                                 },
                                 output: CompactFrame::from_encoded(&res.frame),
                                 report: res.report.clone(),
@@ -812,18 +846,26 @@ impl eframe::App for CrustApp {
                     }
                 }
 
-                let can_export_lifecycle = self.mode == AppMode::Lifecycle
+                let top_kind = self.history.current().map(|op| &op.kind);
+                let can_export_lifecycle = matches!(top_kind, Some(OpKind::Lifecycle { .. }))
                     && self.lifecycle_run.is_some()
-                    && self.original_report.is_some()
                     && !self.busy;
-                let can_export_route = self.mode == AppMode::CustomRoute
+                let can_export_route = matches!(top_kind, Some(OpKind::Route { .. }))
                     && self.route_run.is_some()
-                    && self.original_report.is_some()
                     && !self.busy;
                 let can_export = can_export_lifecycle || can_export_route;
+                let export_tip = if can_export {
+                    "Export all stages/hops and manifest.json"
+                } else if matches!(top_kind, Some(OpKind::Fry { .. })) {
+                    "Bundle export is for Lifecycle/Route runs (use Save Final for Deep-Fry)"
+                } else {
+                    "Run a Lifecycle or Route to export a bundle (cleared after Undo/Redo)"
+                };
 
                 if ui
                     .add_enabled(can_export, egui::Button::new("Export Bundle…"))
+                    .on_hover_text(export_tip)
+                    .on_disabled_hover_text(export_tip)
                     .clicked()
                 {
                     let source_report = self
@@ -1045,8 +1087,13 @@ impl eframe::App for CrustApp {
             SidebarAction::None => {}
         }
 
-        let using_previous = matches!(self.compare_target, CompareTarget::Previous)
-            && self.history.previous().is_some();
+        let has_prev_baseline = if self.busy {
+            self.history.current().is_some()
+        } else {
+            self.history.previous().is_some()
+        };
+        let using_previous =
+            matches!(self.compare_target, CompareTarget::Previous) && has_prev_baseline;
         let baseline_label = if using_previous {
             "Previous"
         } else {
@@ -1059,12 +1106,16 @@ impl eframe::App for CrustApp {
         } else {
             self.original_report.as_ref()
         };
-        let ssim_label = if self.history.cursor() > 1 {
+        let ssim_label = if (self.busy && self.history.cursor() >= 1) || self.history.cursor() > 1 {
             "SSIM2 (vs Prev)"
         } else {
             "SSIM2 (vs Base)"
         };
-        let cumulative_ssim2 = self.history.current().and_then(|op| op.cumulative_ssim2);
+        let cumulative_ssim2 = if self.busy {
+            None
+        } else {
+            self.history.current().and_then(|op| op.cumulative_ssim2)
+        };
         let left_tag = if using_previous {
             "PREVIOUS"
         } else {
