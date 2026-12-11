@@ -234,7 +234,11 @@ fn decode_avif_to_rgb(bytes: &[u8]) -> Result<RgbImage> {
 }
 
 /// Real JPEG encode (4:2:0 chroma subsampling, standard IJG quantization tables,
-/// optimized Huffman tables, baseline or progressive) followed immediately by a full decode.
+/// interleaved Huffman scans, baseline or progressive) followed immediately by a full decode.
+///
+/// Optimized Huffman tables are intentionally disabled: `jpeg-encoder` emits one scan
+/// per component in that mode, and some decoders (including `image`/zune-jpeg) read only
+/// the first scan. See the v1.3.1 changelog and the coloured round-trip regression test.
 pub fn roundtrip_jpeg(img: &RgbImage, quality: u8, progressive: bool) -> Result<EncodedFrame> {
     let q = quality.clamp(5, 95);
     let (w, h) = img.dimensions();

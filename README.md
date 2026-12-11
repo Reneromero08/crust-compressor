@@ -1,14 +1,14 @@
 # crust-compressor
 
-[CI](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FReneromero08%2Fcrust-compressor%2Factions%2Fworkflows%2Fci.yml)
-[Release](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FReneromero08%2Fcrust-compressor%2Freleases)
-[License: MIT](https://www.google.com/search?q=LICENSE)
+[CI](https://github.com/Reneromero08/crust-compressor/actions)
+[Releases](https://github.com/Reneromero08/crust-compressor/releases)
+[License: MIT](LICENSE)
 
 Cross-platform (Linux, macOS, Windows) **event-driven internet image lifecycle simulator**, **composable platform route engine**, **deep-fry studio**, and **forensic image profiler** written in Rust.
 
 Unlike filter apps that fake compression artifacts with overlays, every stage in `crust` performs a **real encode → decode round-trip** (JPEG 4:2:0 baseline/progressive, lossy VP8 WebP, pure-Rust AV1/AVIF, or PNG), combined with authentic resampling kernels, 1 px DCT grid slips, Display-P3 ICC stripping, BT.601 ↔ BT.709 matrix mismatches, mobile DPR scaling, and localized 8 px macroblock corruption.
 
-> Want to see how every codec, platform profile, lifecycle stage, and forensic metric works under the hood? Read **[COMPRESSIONS.md](https://www.google.com/search?q=COMPRESSIONS.md)**.
+> Want to see how every codec, platform profile, lifecycle stage, and forensic metric works under the hood? Read **[COMPRESSIONS.md](COMPRESSIONS.md)**.
 
 ---
 
@@ -18,7 +18,7 @@ Unlike filter apps that fake compression artifacts with overlays, every stage in
 - **Multi-codec round-trips:** Real encode → decode cycles for JPEG 4:2:0 (baseline & progressive with IJG quantization tables), lossy VP8 WebP (`libwebp-sys`), pure-Rust AV1/AVIF (`ravif` + `avif-decode`), and lossless PNG.
 - **Clean input normalization:** Automatic EXIF orientation baking on decode, alpha-over-white matte compositing for transparent PNG/WebP/AVIF/clipboard images, and clear detection of unsupported HEIC/HEIF files.
 - **2006–2024 Internet Lifecycle Simulator:** Exact 16-stage historical decay pipeline (`Natural` 420 px Google cache surface or `Medium` 700 px q35 surface) with deterministic `StdRng` seeds.
-- **Composable Platform Route Engine:** Chain any sequence of 21 built-in platform profiles from `assets/platforms.json` (WhatsApp, Facebook, X/Twitter, Instagram, Telegram, Signal, WeChat, Discord, Carrier MMS, WebP & AVIF CDNs, 1.5× / 3× DPR phone screenshots, 20 px watermark crops, YCbCr moldy-green drift, and BT.601 ↔ BT.709 video matrix mismatches).
+- **Composable Platform Route Engine:** Chain any sequence of 21 built-in platform profiles from `assets/platforms.json` (WhatsApp, Facebook, X/Twitter, Instagram, Telegram, Signal, WeChat, Discord, Carrier MMS, WebP & AVIF CDNs, 1.5× / 3× DPR phone screenshots, 20 px watermark crops, YCbCr moldy-green drift, and BT.601 ↔ BT.709 video matrix mismatches). These are the implemented routes; the broader research matrix and known gaps are listed in the coverage table in `COMPRESSIONS.md`.
 - **Deep-Fry Presets:** Multi-generation `classic`, `deepfried`, and `lowres` pipelines.
 - **Bundle Exporter:** Export `timeline/`, `manifest.json`, `contact_sheet.jpg`, `decay.gif`, and final frame for both **Lifecycle** and **Custom Route** runs.
 
@@ -41,12 +41,12 @@ Unlike filter apps that fake compression artifacts with overlays, every stage in
 
 ## Installation
 
-### Pre-built Binaries
-Download the latest archive for Linux (`x86_64`), macOS (`arm64` / `x86_64`), or Windows (`x86_64`) from the [GitHub Releases](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FReneromero08%2Fcrust-compressor%2Freleases) page. Each archive contains both `crust` (CLI) and `crust-app` (desktop GUI).
+### Releases
+Download the latest archive for Linux (`x86_64`), macOS (`arm64` / `x86_64`), or Windows (`x86_64`) from the [GitHub Releases](https://github.com/Reneromero08/crust-compressor/releases) page. Tagged releases are built by the GitHub Actions release workflow; if no archive is published yet, build from source below. Each archive contains both `crust` (CLI) and `crust-app` (desktop GUI).
 
 ### Build from Source
 
-Requires Rust (1.80+) and **`nasm`** (for `rav1d` AV1 decoding assembly on x86_64):
+Requires Rust (**1.98+**, tested with 1.100.1) and **`nasm`** (for `rav1d` AV1 decoding assembly on x86_64):
 
 - **Ubuntu / Debian:** `sudo apt-get install nasm libxkbcommon-dev libx11-dev libgl1-mesa-dev libwayland-dev pkg-config`
 - **macOS:** `brew install nasm`
@@ -117,7 +117,6 @@ crust-compressor/
 │   ├── crust-cli/              # `crust` command-line binary
 │   └── crust-app/              # `crust-app` native egui/eframe desktop studio
 ├── tests/forensic_regression.rs
-├── .github/workflows/          # Cross-platform CI & tagged release builds
 ├── COMPRESSIONS.md             # Deep dive into every codec, profile, and artifact mechanism
 ├── CHANGELOG.md
 └── LICENSE
@@ -131,4 +130,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --release -- --nocapture
 ```
 
-See [CHANGELOG.md](https://www.google.com/search?q=CHANGELOG.md) for the complete version history. Licensed under the [MIT License](https://www.google.com/search?q=LICENSE).
+See [CHANGELOG.md](CHANGELOG.md) for the complete version history. Licensed under the [MIT License](LICENSE).
