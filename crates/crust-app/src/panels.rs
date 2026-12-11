@@ -122,186 +122,235 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
         Stroke::new(1.0_f32, LINE),
     );
 
-    Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
-        mode_selector(ui, mode);
-        ui.add_space(8.0);
-
-        match *mode {
-            AppMode::Lifecycle => {
-                ui.label(theme::dim("Surface"));
-                ui.radio_value(surface, Surface::Natural, "Natural (420px cache)");
-                ui.radio_value(surface, Surface::Medium, "Medium (700px q35)");
-
-                if let Some(run) = lifecycle_run {
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(BG_PANEL).inner_margin(Margin::same(16)))
+        .show_inside(ui, |ui| {
+            let inner_w = ui.available_width();
+            egui::ScrollArea::vertical()
+                .id_salt("left_rail_body")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    mode_selector(ui, mode);
                     ui.add_space(8.0);
-                    let max_stage = run.stages.len();
-                    if scrubber(ui, "Stage", scrub_stage, max_stage) {
-                        action = SidebarAction::LifecycleScrubChanged;
-                    }
-                    if *scrub_stage == 0 {
-                        ui.label(theme::dim("00 · Original source"));
-                    } else if let Some(stage) = run.stages.get(*scrub_stage - 1) {
-                        ui.label(theme::dim(format!(
-                            "{:02} · {} — {}",
-                            stage.index, stage.date, stage.platform
-                        )));
-                        ui.label(theme::dim(format!(
-                            "{}×{} · q{} ({})",
-                            stage.report.width,
-                            stage.report.height,
-                            stage.effective_quality,
-                            if stage.progressive {
-                                "progressive"
-                            } else {
-                                "baseline"
+
+                    match *mode {
+                        AppMode::Lifecycle => {
+                            ui.label(theme::dim("Surface"));
+                            ui.radio_value(surface, Surface::Natural, "Natural (420px cache)");
+                            ui.radio_value(surface, Surface::Medium, "Medium (700px q35)");
+
+                            if let Some(run) = lifecycle_run {
+                                ui.add_space(8.0);
+                                let max_stage = run.stages.len();
+                                if scrubber(ui, "Stage", scrub_stage, max_stage) {
+                                    action = SidebarAction::LifecycleScrubChanged;
+                                }
+                                if *scrub_stage == 0 {
+                                    ui.label(theme::dim("00 · Original source"));
+                                } else if let Some(stage) = run.stages.get(*scrub_stage - 1) {
+                                    ui.label(theme::dim(format!(
+                                        "{:02} · {} — {}",
+                                        stage.index, stage.date, stage.platform
+                                    )));
+                                    ui.label(theme::dim(format!(
+                                        "{}×{} · q{} ({})",
+                                        stage.report.width,
+                                        stage.report.height,
+                                        stage.effective_quality,
+                                        if stage.progressive {
+                                            "progressive"
+                                        } else {
+                                            "baseline"
+                                        }
+                                    )));
+                                }
                             }
-                        )));
-                    }
-                }
-            }
-            AppMode::CustomRoute => {
-                let profiles = all_profiles();
-                if *selected_profile_idx >= profiles.len() {
-                    *selected_profile_idx = 0;
-                }
-                ui.label(theme::dim("Platform"));
-                egui::ComboBox::from_id_salt("profile_picker")
-                    .width(ui.available_width())
-                    .selected_text(profiles[*selected_profile_idx].label.clone())
-                    .show_ui(ui, |ui| {
-                        for (idx, prof) in profiles.iter().enumerate() {
-                            ui.selectable_value(selected_profile_idx, idx, &prof.label);
                         }
-                    });
-                if ui
-                    .add_sized([ui.available_width(), 24.0], egui::Button::new("Add Hop"))
-                    .clicked()
-                {
-                    route_hops.push(profiles[*selected_profile_idx].id.clone());
-                }
-                ui.horizontal(|ui| {
-                    let half = (ui.available_width() - 8.0) / 2.0;
-                    if ui
-                        .add_sized([half, 24.0], egui::Button::new("Save JSON"))
-                        .clicked()
-                    {
-                        action = SidebarAction::SaveRoutePreset;
-                    }
-                    if ui
-                        .add_sized([half, 24.0], egui::Button::new("Load JSON"))
-                        .clicked()
-                    {
-                        action = SidebarAction::LoadRoutePreset;
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.label(theme::dim("Route"));
-                let mut move_up = None;
-                let mut move_down = None;
-                let mut remove_idx = None;
-
-                if route_hops.is_empty() {
-                    ui.label(theme::dim("No hops."));
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("route_hops")
-                        .max_height(144.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for (i, hop_id) in route_hops.iter().enumerate() {
-                                let row_width = ui.available_width();
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    let btn = 22.0;
-                                    let label_w = (row_width - (btn * 3.0 + 4.0 * 3.0)).max(40.0);
-                                    ui.add_sized(
-                                        [label_w, 22.0],
-                                        Label::new(
-                                            RichText::new(format!("{}. {}", i + 1, hop_id))
-                                                .size(FS)
-                                                .color(TEXT_DIM),
-                                        )
-                                        .truncate(),
-                                    );
-                                    if ui
-                                        .add_sized([btn, btn], egui::Button::new("↑"))
-                                        .on_hover_text("Move up")
-                                        .clicked()
-                                        && i > 0
-                                    {
-                                        move_up = Some(i);
-                                    }
-                                    if ui
-                                        .add_sized([btn, btn], egui::Button::new("↓"))
-                                        .on_hover_text("Move down")
-                                        .clicked()
-                                        && i + 1 < route_hops.len()
-                                    {
-                                        move_down = Some(i);
-                                    }
-                                    if ui
-                                        .add_sized([btn, btn], egui::Button::new("×"))
-                                        .on_hover_text("Remove hop")
-                                        .clicked()
-                                    {
-                                        remove_idx = Some(i);
+                        AppMode::CustomRoute => {
+                            let profiles = all_profiles();
+                            if *selected_profile_idx >= profiles.len() {
+                                *selected_profile_idx = 0;
+                            }
+                            ui.label(theme::dim("Platform"));
+                            egui::ComboBox::from_id_salt("profile_picker")
+                                .width(ui.available_width())
+                                .selected_text(profiles[*selected_profile_idx].label.clone())
+                                .show_ui(ui, |ui| {
+                                    for (idx, prof) in profiles.iter().enumerate() {
+                                        ui.selectable_value(selected_profile_idx, idx, &prof.label);
                                     }
                                 });
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 24.0],
+                                    egui::Button::new("Add Hop"),
+                                )
+                                .clicked()
+                            {
+                                route_hops.push(profiles[*selected_profile_idx].id.clone());
                             }
-                        });
-                }
+                            ui.horizontal(|ui| {
+                                let half = (ui.available_width() - 8.0) / 2.0;
+                                if ui
+                                    .add_sized([half, 24.0], egui::Button::new("Save JSON"))
+                                    .clicked()
+                                {
+                                    action = SidebarAction::SaveRoutePreset;
+                                }
+                                if ui
+                                    .add_sized([half, 24.0], egui::Button::new("Load JSON"))
+                                    .clicked()
+                                {
+                                    action = SidebarAction::LoadRoutePreset;
+                                }
+                            });
 
-                if let Some(i) = move_up {
-                    route_hops.swap(i - 1, i);
-                }
-                if let Some(i) = move_down {
-                    route_hops.swap(i, i + 1);
-                }
-                if let Some(i) = remove_idx {
-                    route_hops.remove(i);
-                }
+                            ui.add_space(8.0);
+                            ui.label(theme::dim("Route"));
+                            let mut move_up = None;
+                            let mut move_down = None;
+                            let mut remove_idx = None;
 
-                if let Some(run) = route_run {
+                            if route_hops.is_empty() {
+                                ui.label(theme::dim("No hops."));
+                            } else {
+                                let hop_count = route_hops.len();
+                                for (i, hop_id) in route_hops.iter().enumerate() {
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(inner_w, 22.0),
+                                        Sense::hover(),
+                                    );
+                                    let btn = 22.0;
+                                    let gap = 4.0;
+                                    let controls_w = btn * 3.0 + gap * 2.0;
+                                    let label_rect = Rect::from_min_max(
+                                        row_rect.min,
+                                        egui::pos2(
+                                            (row_rect.right() - controls_w - gap)
+                                                .max(row_rect.left()),
+                                            row_rect.bottom(),
+                                        ),
+                                    );
+                                    let controls_rect = Rect::from_min_max(
+                                        egui::pos2(row_rect.right() - controls_w, row_rect.top()),
+                                        row_rect.max,
+                                    );
+                                    ui.scope_builder(
+                                        egui::UiBuilder::new().max_rect(label_rect).layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                        ),
+                                        |ui| {
+                                            ui.set_clip_rect(label_rect.intersect(ui.clip_rect()));
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(format!("{}. {}", i + 1, hop_id))
+                                                        .size(FS)
+                                                        .color(TEXT_DIM),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                    ui.scope_builder(
+                                        egui::UiBuilder::new().max_rect(controls_rect).layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                        ),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = gap;
+                                            if ui
+                                                .add_sized([btn, btn], egui::Button::new("↑"))
+                                                .on_hover_text("Move up")
+                                                .clicked()
+                                                && i > 0
+                                            {
+                                                move_up = Some(i);
+                                            }
+                                            if ui
+                                                .add_sized([btn, btn], egui::Button::new("↓"))
+                                                .on_hover_text("Move down")
+                                                .clicked()
+                                                && i + 1 < hop_count
+                                            {
+                                                move_down = Some(i);
+                                            }
+                                            if ui
+                                                .add_sized([btn, btn], egui::Button::new("×"))
+                                                .on_hover_text("Remove hop")
+                                                .clicked()
+                                            {
+                                                remove_idx = Some(i);
+                                            }
+                                        },
+                                    );
+                                }
+                            }
+
+                            if let Some(i) = move_up {
+                                route_hops.swap(i - 1, i);
+                            }
+                            if let Some(i) = move_down {
+                                route_hops.swap(i, i + 1);
+                            }
+                            if let Some(i) = remove_idx {
+                                route_hops.remove(i);
+                            }
+
+                            if let Some(run) = route_run {
+                                ui.add_space(8.0);
+                                let max_hop = run.hops.len();
+                                if scrubber(ui, "Hop", route_scrub_hop, max_hop) {
+                                    action = SidebarAction::RouteScrubChanged;
+                                }
+                                if *route_scrub_hop == 0 {
+                                    ui.label(theme::dim("00 · Original source"));
+                                } else if let Some(hop) = run.hops.get(*route_scrub_hop - 1) {
+                                    ui.label(theme::dim(format!(
+                                        "{:02} · {}",
+                                        hop.hop_index, hop.label
+                                    )));
+                                    let codec_info = if hop.frame.quality == 0 {
+                                        hop.frame.format.extension().to_uppercase()
+                                    } else {
+                                        format!(
+                                            "{} q{}",
+                                            hop.frame.format.extension().to_uppercase(),
+                                            hop.frame.quality
+                                        )
+                                    };
+                                    ui.label(theme::dim(format!(
+                                        "{}×{} · {}",
+                                        hop.report.width, hop.report.height, codec_info
+                                    )));
+                                }
+                            }
+                        }
+                        AppMode::DeepFry => {
+                            ui.label(theme::dim("Preset"));
+                            ui.radio_value(
+                                fry_level,
+                                FryLevel::Classic,
+                                "Classic (1080px nearest)",
+                            );
+                            ui.radio_value(
+                                fry_level,
+                                FryLevel::DeepFried,
+                                "Deep-Fried (1000px + noise)",
+                            );
+                            ui.radio_value(fry_level, FryLevel::LowRes, "Low-Res (900px q20)");
+                        }
+                    }
+
                     ui.add_space(8.0);
-                    let max_hop = run.hops.len();
-                    if scrubber(ui, "Hop", route_scrub_hop, max_hop) {
-                        action = SidebarAction::RouteScrubChanged;
-                    }
-                    if *route_scrub_hop == 0 {
-                        ui.label(theme::dim("00 · Original source"));
-                    } else if let Some(hop) = run.hops.get(*route_scrub_hop - 1) {
-                        ui.label(theme::dim(format!("{:02} · {}", hop.hop_index, hop.label)));
-                        ui.label(theme::dim(format!(
-                            "{}×{} · {} q{}",
-                            hop.report.width,
-                            hop.report.height,
-                            hop.frame.format.extension().to_uppercase(),
-                            hop.frame.quality
-                        )));
-                    }
-                }
-            }
-            AppMode::DeepFry => {
-                ui.label(theme::dim("Preset"));
-                ui.radio_value(fry_level, FryLevel::Classic, "Classic (1080px nearest)");
-                ui.radio_value(
-                    fry_level,
-                    FryLevel::DeepFried,
-                    "Deep-Fried (1000px + noise)",
-                );
-                ui.radio_value(fry_level, FryLevel::LowRes, "Low-Res (900px q20)");
-            }
-        }
-
-        ui.add_space(8.0);
-        seed_row(ui, seed);
-        ui.add_space(16.0);
-        divider(ui);
-        ui.add_space(12.0);
-        ui.label(theme::dim("Chain"));
-        chain_list(ui, history, &mut action);
-    });
+                    seed_row(ui, seed);
+                    ui.add_space(16.0);
+                    divider(ui);
+                    ui.add_space(12.0);
+                    ui.label(theme::dim("Chain"));
+                    chain_list(ui, history, &mut action);
+                });
+        });
 
     action
 }
@@ -392,23 +441,18 @@ fn chain_list(ui: &mut Ui, history: &OpStack, action: &mut SidebarAction) {
     let cursor = history.cursor();
     let all = history.all();
 
-    egui::ScrollArea::vertical()
-        .id_salt("chain_list")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            chain_row(ui, "Base", cursor == 0, false, 0, action);
-            for (i, op) in all.iter().enumerate() {
-                let target = i + 1;
-                chain_row(
-                    ui,
-                    &format!("{}. {}", target, op.label),
-                    cursor == target,
-                    target > cursor,
-                    target,
-                    action,
-                );
-            }
-        });
+    chain_row(ui, "Base", cursor == 0, false, 0, action);
+    for (i, op) in all.iter().enumerate() {
+        let target = i + 1;
+        chain_row(
+            ui,
+            &format!("{}. {}", target, op.label),
+            cursor == target,
+            target > cursor,
+            target,
+            action,
+        );
+    }
 }
 
 fn chain_row(
