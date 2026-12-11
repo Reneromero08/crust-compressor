@@ -132,6 +132,9 @@ struct CrustApp {
     canvas: CanvasState,
     confirm_clear: bool,
     last_pixel_peep: bool,
+    ui_screenshot_path: Option<PathBuf>,
+    ui_screenshot_requested: bool,
+    ui_frames: u32,
     busy: bool,
     progress: Option<(usize, usize, String)>,
     status_message: String,
@@ -141,7 +144,7 @@ impl CrustApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let worker = WorkerHandle::spawn(cc.egui_ctx.clone());
-        Self {
+        let mut app = Self {
             worker,
             mode: AppMode::Lifecycle,
             surface: Surface::Natural,
@@ -176,10 +179,17 @@ impl CrustApp {
             canvas: CanvasState::default(),
             confirm_clear: false,
             last_pixel_peep: false,
+            ui_screenshot_path: std::env::var_os("CRUST_UI_SCREENSHOT").map(PathBuf::from),
+            ui_screenshot_requested: false,
+            ui_frames: 0,
             busy: false,
             progress: None,
             status_message: "Ready".to_string(),
+        };
+        if let Some(path) = std::env::var_os("CRUST_UI_IMAGE").map(PathBuf::from) {
+            app.load_image_from_path(&cc.egui_ctx, path);
         }
+        app
     }
 
     fn active_input_rgb(&self) -> Option<RgbImage> {
@@ -1183,6 +1193,45 @@ impl eframe::App for CrustApp {
             });
             if modal.should_close() {
                 self.confirm_clear = false;
+            }
+        }
+
+        self.ui_frames = self.ui_frames.saturating_add(1);
+        if let Some(path) = self.ui_screenshot_path.clone() {
+            if !self.ui_screenshot_requested && self.ui_frames >= 3 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::UserData::default(),
+                ));
+                self.ui_screenshot_requested = true;
+            }
+
+            let screenshot = ctx.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(image) = screenshot {
+                let [w, h] = image.size;
+                let mut rgba = Vec::with_capacity(w * h * 4);
+                for px in &image.pixels {
+                    rgba.extend_from_slice(&px.to_array());
+                }
+                match image::save_buffer(
+                    &path,
+                    &rgba,
+                    w as u32,
+                    h as u32,
+                    image::ColorType::Rgba8,
+                ) {
+                    Ok(()) => {
+                        self.status_message = format!("UI screenshot saved to {}", path.display());
+                        self.ui_screenshot_path = None;
+                    }
+                    Err(e) => {
+                        self.status_message = format!("UI screenshot failed: {}", e);
+                    }
+                }
             }
         }
     }
