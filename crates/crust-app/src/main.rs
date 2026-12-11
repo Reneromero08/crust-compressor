@@ -595,10 +595,13 @@ impl CrustApp {
                     match result {
                         Ok(run) => {
                             let final_stage = run.final_stage();
-                            let cumulative = self
-                                .original_img
-                                .as_ref()
-                                .and_then(|orig| compute_ssimulacra2(orig, &final_stage.frame.rgb));
+                            let cumulative = if self.history.cursor() >= 1 {
+                                self.original_img.as_ref().and_then(|orig| {
+                                    compute_ssimulacra2(orig, &final_stage.frame.rgb)
+                                })
+                            } else {
+                                None
+                            };
                             self.history.push(HistoryOp {
                                 label: format!("Lifecycle ({})", run.surface.as_str()),
                                 kind: OpKind::Lifecycle {
@@ -638,10 +641,13 @@ impl CrustApp {
                     match result {
                         Ok(run) => {
                             let final_hop = run.final_hop();
-                            let cumulative = self
-                                .original_img
-                                .as_ref()
-                                .and_then(|orig| compute_ssimulacra2(orig, &final_hop.frame.rgb));
+                            let cumulative = if self.history.cursor() >= 1 {
+                                self.original_img.as_ref().and_then(|orig| {
+                                    compute_ssimulacra2(orig, &final_hop.frame.rgb)
+                                })
+                            } else {
+                                None
+                            };
                             self.history.push(HistoryOp {
                                 label: format!("Route ({} hops)", run.hops.len()),
                                 kind: OpKind::Route {
@@ -684,10 +690,13 @@ impl CrustApp {
                     self.active_preview = None;
                     match result {
                         Ok(res) => {
-                            let cumulative = self
-                                .original_img
-                                .as_ref()
-                                .and_then(|orig| compute_ssimulacra2(orig, &res.frame.rgb));
+                            let cumulative = if self.history.cursor() >= 1 {
+                                self.original_img
+                                    .as_ref()
+                                    .and_then(|orig| compute_ssimulacra2(orig, &res.frame.rgb))
+                            } else {
+                                None
+                            };
                             self.history.push(HistoryOp {
                                 label: format!("Fry ({})", res.level.as_str()),
                                 kind: OpKind::Fry {
@@ -1111,7 +1120,7 @@ impl eframe::App for CrustApp {
         } else {
             "SSIM2 (vs Base)"
         };
-        let cumulative_ssim2 = if self.busy {
+        let cumulative_ssim2 = if self.busy || self.history.cursor() <= 1 {
             None
         } else {
             self.history.current().and_then(|op| op.cumulative_ssim2)

@@ -2,7 +2,7 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
-## [Unreleased] — v1.6.0-rc1
+## [1.6.0] - 2026-12-11
 
 ### Added
 - **Live previews:** lifecycle, route and fry runs now emit each completed stage/hop/pass
