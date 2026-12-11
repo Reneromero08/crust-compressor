@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 600" width="1600" height="600">
+  <rect width="1600" height="600" fill="#050505"/>
+  <g id="crust-emblem">
+    <rect x="276.86" y="146.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="471.86" y="146.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="237.86" y="185.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="276.86" y="185.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="315.86" y="185.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="354.86" y="185.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="393.86" y="185.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="432.86" y="185.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="198.86" y="224.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="237.86" y="224.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="276.86" y="224.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="432.86" y="224.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="471.86" y="224.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="237.86" y="263.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="276.86" y="263.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="198.86" y="302.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="237.86" y="302.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="276.86" y="302.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="237.86" y="341.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="276.86" y="341.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="432.86" y="341.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="471.86" y="341.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="198.86" y="380.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="276.86" y="380.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="315.86" y="380.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="354.86" y="380.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="393.86" y="380.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="432.86" y="380.50" width="34.00" height="34.00" fill="#e8e8ea"/>
+    <rect x="237.86" y="419.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="276.86" y="419.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+    <rect x="471.86" y="419.50" width="34.00" height="34.00" fill="#7e5fbf"/>
+  </g>
+  <g id="crust-wordmark">
+    <path d="M471 348C467 399 456 432 436 461C400 510 337 539 264 539C122 539 31 427 31 253C31 84 121 -23 263 -23C388 -23 467 52 477 180H393C379 96 336 54 265 54C173 54 118 129 118 253C118 384 172 462 263 462C333 462 377 421 387 348Z" transform="translate(591.86, 392.83) scale(0.35500, -0.35500)" fill="#e8e8ea"/>
+    <path d="M69 524V0H153V272C154 398 206 454 321 451V536C307 538 299 539 289 539C235 539 194 507 146 429V524Z" transform="translate(779.36, 392.83) scale(0.35500, -0.35500)" fill="#e8e8ea"/>
+    <path d="M482 0V524H399V227C399 120 343 50 256 50C190 50 148 90 148 153V524H65V120C65 33 130 -23 232 -23C309 -23 358 4 407 73V0Z" transform="translate(907.57, 392.83) scale(0.35500, -0.35500)" fill="#e8e8ea"/>
+    <path d="M438 378C437 481 369 539 248 539C126 539 47 476 47 379C47 297 89 258 213 228L291 209C349 195 372 174 372 137C372 87 323 54 250 54C205 54 167 67 146 89C133 104 127 119 122 156H34C38 35 106 -23 243 -23C375 -23 459 42 459 143C459 221 415 264 311 289L231 308C163 324 134 346 134 383C134 432 177 462 245 462C312 462 348 433 350 378Z" transform="translate(1114.95, 392.83) scale(0.35500, -0.35500)" fill="#e8e8ea"/>
+    <path d="M254 524H168V668H85V524H14V456H85V60C85 6 121 -23 186 -23C208 -23 226 -21 254 -16V54C242 51 231 50 214 50C178 50 168 60 168 97V456H254Z" transform="translate(1302.45, 392.83) scale(0.35500, -0.35500)" fill="#e8e8ea"/>
+  </g>
+</svg>

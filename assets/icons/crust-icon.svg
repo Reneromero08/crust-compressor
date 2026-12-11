@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" fill="#050505"/>
+  <g id="crust-emblem">
+    <rect x="159.00" y="59.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="409.00" y="59.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="109.00" y="109.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="159.00" y="109.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="209.00" y="109.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="259.00" y="109.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="309.00" y="109.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="359.00" y="109.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="59.00" y="159.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="109.00" y="159.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="159.00" y="159.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="359.00" y="159.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="409.00" y="159.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="109.00" y="209.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="159.00" y="209.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="59.00" y="259.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="109.00" y="259.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="159.00" y="259.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="109.00" y="309.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="159.00" y="309.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="359.00" y="309.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="409.00" y="309.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="59.00" y="359.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="159.00" y="359.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="209.00" y="359.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="259.00" y="359.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="309.00" y="359.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="359.00" y="359.00" width="44.00" height="44.00" fill="#e8e8ea"/>
+    <rect x="109.00" y="409.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="159.00" y="409.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+    <rect x="409.00" y="409.00" width="44.00" height="44.00" fill="#7e5fbf"/>
+  </g>
+</svg>

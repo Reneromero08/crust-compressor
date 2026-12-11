@@ -71,9 +71,96 @@ pub fn section_label(ui: &mut Ui, num: Option<&str>, title: &str) {
     });
 }
 
-/// Shows a rich Swiss explanation tooltip ONLY when Hover-Hint Mode is enabled.
+/// Paints a crisp vector `(i)` info circle icon (zero Unicode tofu).
+pub fn paint_info_icon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    bg_fill: Color32,
+    ring_color: Color32,
+    fg_color: Color32,
+) {
+    painter.circle_filled(center, radius, bg_fill);
+    painter.circle_stroke(center, radius, Stroke::new(1.0_f32, ring_color));
+    // Dot of 'i'
+    let dot_r = (radius * 0.16).max(0.9);
+    painter.circle_filled(
+        egui::pos2(center.x, center.y - radius * 0.42),
+        dot_r,
+        fg_color,
+    );
+    // Stem of 'i'
+    let stem_w = (radius * 0.24).max(1.2);
+    painter.line_segment(
+        [
+            egui::pos2(center.x, center.y - radius * 0.1),
+            egui::pos2(center.x, center.y + radius * 0.48),
+        ],
+        Stroke::new(stem_w, fg_color),
+    );
+}
+
+/// Top-bar icon toggle button for Hover-Hint Mode using a crisp vector `(i)` glyph.
+pub fn info_icon_toggle(ui: &mut Ui, active: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
+    let painter = ui.painter();
+    let fill = if active {
+        DECAY_MUTED
+    } else if resp.hovered() {
+        BG_CONTROL
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if active {
+        DECAY
+    } else if resp.hovered() {
+        LINE_STRONG
+    } else {
+        LINE
+    };
+    painter.rect_filled(rect, 0.0, fill);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let fg = if active {
+        DECAY_TEXT
+    } else if resp.hovered() {
+        TEXT
+    } else {
+        TEXT_MID
+    };
+    paint_info_icon(painter, rect.center(), 6.0, Color32::TRANSPARENT, fg, fg);
+    resp
+}
+
+/// Shows a rich Swiss explanation tooltip AND paints a subtle `(i)` badge on the widget
+/// when Hover-Hint Mode is enabled so users can immediately spot every hoverable control.
 pub fn with_hint(response: Response, hints_enabled: bool, title: &str, body: &str) -> Response {
     if hints_enabled {
+        let r = response.rect;
+        if r.width() >= 12.0 && r.height() >= 10.0 {
+            let badge_pos = if r.height() <= 21.0 {
+                egui::pos2(r.right() + 7.0, r.center().y)
+            } else {
+                egui::pos2(r.right() - 1.0, r.top() + 1.0)
+            };
+            let painter = response.ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("crust_hint_badges"),
+            ));
+            let active_hover = response.hovered();
+            paint_info_icon(
+                &painter,
+                badge_pos,
+                4.3,
+                if active_hover { DECAY } else { DECAY_MUTED },
+                if active_hover { TEXT } else { DECAY_TEXT },
+                if active_hover { TEXT } else { DECAY_TEXT },
+            );
+        }
         response.on_hover_ui(|ui| {
             ui.set_max_width(240.0);
             ui.label(

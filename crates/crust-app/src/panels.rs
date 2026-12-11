@@ -2,7 +2,7 @@ use crust_core::{all_profiles, build_luma_dqt, ForensicReport, FryLevel, Surface
 #[cfg(feature = "caption")]
 use crust_core::{AspectCrop, CaptionFont, CaptionSize, CaptionStyle};
 use egui::{
-    Align2, Color32, FontFamily, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Sense, Stroke,
+    Align2, Color32, FontFamily, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
 
@@ -1398,9 +1398,18 @@ pub fn draw_right_telemetry(
 
             kv_row(ui, "Quality (Y/C)", &fmt_qf(cur), TEXT);
             kv_row(ui, "Scan Mode", fmt_scan(cur), TEXT_MID);
-            let enc = cur.encoder_fingerprint.as_deref().unwrap_or("Unknown");
-            ui.add_space(2.0);
-            ui.add(Label::new(RichText::new(enc).size(FS_SM).color(TEXT_DIM)).wrap());
+            let enc_raw = cur.encoder_fingerprint.as_deref().unwrap_or("Unknown");
+            let enc_short = enc_raw
+                .split(" (")
+                .next()
+                .unwrap_or(enc_raw);
+            let enc_resp = kv_row(ui, "Encoder", enc_short, TEXT_DIM);
+            theme::with_hint(
+                enc_resp,
+                hints_enabled,
+                "Encoder Fingerprint (Read-Only)",
+                "Identified from file quantization tables and headers. To interactively alter quantization, click or drag cells on the 8×8 Luma DQT grid below.",
+            );
             ui.add_space(6.0);
             if draw_dqt_heatmap(ui, cur.q_luma, *dqt_delta_mode, dqt_bias, hints_enabled) {
                 dqt_changed = true;

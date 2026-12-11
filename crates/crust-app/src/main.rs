@@ -110,60 +110,22 @@ fn rgb_to_texture(
     ctx.load_texture(name, color_image, options)
 }
 
-/// Generate a crisp 64x64 RGBA window icon with an 8x8 DCT grid and muted-purple "C" emblem.
+/// Load the embedded 64x64 Swiss darkroom app icon (`assets/icons/crust-icon-64.png`).
 fn build_app_icon() -> egui::IconData {
-    let size = 64u32;
-    let mut rgba = vec![0u8; (size * size * 4) as usize];
-
-    for y in 0..size {
-        for x in 0..size {
-            let idx = ((y * size + x) * 4) as usize;
-            let on_border = x < 2 || x >= size - 2 || y < 2 || y >= size - 2;
-            let on_grid = x % 8 == 0 || y % 8 == 0;
-
-            let bx = x / 8;
-            let by = y / 8;
-            let in_c = matches!(
-                (bx, by),
-                (2, 1)
-                    | (3, 1)
-                    | (4, 1)
-                    | (5, 1)
-                    | (1, 2)
-                    | (1, 3)
-                    | (1, 4)
-                    | (1, 5)
-                    | (2, 6)
-                    | (3, 6)
-                    | (4, 6)
-                    | (5, 6)
-            );
-
-            let (r, g, b) = if on_border {
-                (0x2d, 0x2d, 0x35)
-            } else if in_c {
-                if on_grid {
-                    (0x7e, 0x5f, 0xbf)
-                } else {
-                    (0xe8, 0xe8, 0xea)
-                }
-            } else if on_grid {
-                (0x1c, 0x1c, 0x20)
-            } else {
-                (0x0b, 0x0b, 0x0c)
-            };
-
-            rgba[idx] = r;
-            rgba[idx + 1] = g;
-            rgba[idx + 2] = b;
-            rgba[idx + 3] = 255;
-        }
+    const ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/crust-icon-64.png");
+    if let Ok(dyn_img) = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png) {
+        let rgba = dyn_img.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        return egui::IconData {
+            rgba: rgba.into_raw(),
+            width,
+            height,
+        };
     }
-
     egui::IconData {
-        rgba,
-        width: size,
-        height: size,
+        rgba: vec![0x05, 0x05, 0x05, 0xff],
+        width: 1,
+        height: 1,
     }
 }
 
@@ -244,6 +206,7 @@ struct CrustApp {
     live_elapsed_ms: u64,
 
     confirm_clear: bool,
+    confirm_sample: bool,
     last_pixel_peep: bool,
     show_inspector: bool,
     last_screen_width: f32,
@@ -337,6 +300,7 @@ impl CrustApp {
             alt_probe_uv: None,
             live_elapsed_ms: 0,
             confirm_clear: false,
+            confirm_sample: false,
             last_pixel_peep: false,
             show_inspector: true,
             last_screen_width: 0.0,
@@ -360,6 +324,9 @@ impl CrustApp {
             progress: None,
             status_message: "Ready".to_string(),
         };
+        if env_flag("CRUST_UI_HINTS").unwrap_or(false) {
+            app.hints_enabled = true;
+        }
         if env_flag("CRUST_UI_PIXEL_PEEP").unwrap_or(false) {
             app.canvas.pixel_peep = true;
             app.last_pixel_peep = true;
@@ -1368,6 +1335,7 @@ impl CrustApp {
         self.detected_dna = detected_dna;
         self.canvas.reset_view();
         self.confirm_clear = false;
+        self.confirm_sample = false;
         self.status_message = if self.detected_dna.is_some() {
             format!("{} · Embedded CRUST2 DNA found", label)
         } else {
@@ -1714,6 +1682,7 @@ impl CrustApp {
         if key_esc {
             self.show_shortcuts = false;
             self.confirm_clear = false;
+            self.confirm_sample = false;
         }
         if key_question {
             self.show_shortcuts = !self.show_shortcuts;
@@ -2402,9 +2371,9 @@ impl eframe::App for CrustApp {
                                     {
                                         action = TopAction::ToggleShortcuts;
                                     }
-                                    if theme::decay_toggle(ui, hints_on, "Hints")
+                                    if theme::info_icon_toggle(ui, hints_on)
                                         .on_hover_text(
-                                            "Toggle Hover-Hint explanations over controls & metrics",
+                                            "Toggle Hover-Hints (shows (i) badges on every hoverable control & metric)",
                                         )
                                         .clicked()
                                     {
@@ -2597,7 +2566,13 @@ impl eframe::App for CrustApp {
             TopAction::None => {}
             TopAction::Open => self.open_image_dialog(ctx),
             TopAction::Paste => self.load_image_from_clipboard(ctx),
-            TopAction::LoadSample => self.load_sample_image(ctx),
+            TopAction::LoadSample => {
+                if self.original_img.is_some() {
+                    self.confirm_sample = true;
+                } else {
+                    self.load_sample_image(ctx);
+                }
+            }
             TopAction::Undo => self.undo_history(ctx),
             TopAction::Redo => self.redo_history(ctx),
             TopAction::Copy => self.copy_final_to_clipboard(),
@@ -3561,6 +3536,40 @@ impl eframe::App for CrustApp {
             });
             if modal.should_close() {
                 self.show_shortcuts = false;
+            }
+        }
+
+        // ── LOAD SAMPLE CONFIRM MODAL ──────────────────────────────────────
+        if self.confirm_sample {
+            let modal = egui::Modal::new(egui::Id::new("load_sample_modal")).show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::same(16))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Replace current image with Sample?")
+                                .size(FS)
+                                .family(theme::medium_family())
+                                .color(TEXT),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(theme::dim(
+                            "Loading the sample chart replaces your active image and chain (cannot be undone).",
+                        ));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                self.confirm_sample = false;
+                            }
+                            if ui.add(theme::danger_button("Replace with Sample")).clicked() {
+                                self.confirm_sample = false;
+                                self.load_sample_image(ctx);
+                            }
+                        });
+                    });
+            });
+            if modal.should_close() {
+                self.confirm_sample = false;
             }
         }
 

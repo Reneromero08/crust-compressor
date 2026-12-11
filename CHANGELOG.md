@@ -2,6 +2,18 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.3.1] - 2026-12-11
+
+### Added
+- Brand asset set: geometric 8×8 SVG app icon, vector logo, and 64/256/512px PNG icons.
+- Crisp vector play/stop and info icons for the scrubber and hint controls.
+
+### Changed
+- App icon now loads the packaged 64×64 PNG mark.
+- Theme polish and icon rendering updates.
+
+---
+
 ## [2.3.0] - 2026-12-11
 
 ### Added
