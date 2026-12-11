@@ -73,7 +73,7 @@ impl CanvasState {
         let fit_scale = (rect.width() / tex_size.x)
             .min(rect.height() / tex_size.y)
             .min(1.0)
-            * 0.94;
+            * 0.97;
         let scaled_size = tex_size * fit_scale * self.zoom;
         let img_center = rect.center() + self.pan;
         let img_rect = Rect::from_center_size(img_center, scaled_size);
