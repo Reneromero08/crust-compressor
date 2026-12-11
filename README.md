@@ -1,39 +1,134 @@
-# crust-compressor (v1.3.0)
+# crust-compressor
 
-Cross-platform (Linux, macOS, Windows) event-driven internet image lifecycle simulator, composable platform route engine, forensic profiler, and desktop studio in Rust.
+[CI](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FReneromero08%2Fcrust-compressor%2Factions%2Fworkflows%2Fci.yml)
+[Release](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FReneromero08%2Fcrust-compressor%2Freleases)
+[License: MIT](https://www.google.com/search?q=LICENSE)
+
+Cross-platform (Linux, macOS, Windows) **event-driven internet image lifecycle simulator**, **composable platform route engine**, **deep-fry studio**, and **forensic image profiler** written in Rust.
+
+Unlike filter apps that fake compression artifacts with overlays, every stage in `crust` performs a **real encode → decode round-trip** (JPEG 4:2:0 baseline/progressive, lossy VP8 WebP, pure-Rust AV1/AVIF, or PNG), combined with authentic resampling kernels, 1 px DCT grid slips, Display-P3 ICC stripping, BT.601 ↔ BT.709 matrix mismatches, mobile DPR scaling, and localized 8 px macroblock corruption.
+
+> Want to see how every codec, platform profile, lifecycle stage, and forensic metric works under the hood? Read **[COMPRESSIONS.md](https://www.google.com/search?q=COMPRESSIONS.md)**.
+
+---
+
+## Features
+
+### Real-Codec Processing Engine (`crust-core`)
+- **Multi-codec round-trips:** Real encode → decode cycles for JPEG 4:2:0 (baseline & progressive with IJG quantization tables), lossy VP8 WebP (`libwebp-sys`), pure-Rust AV1/AVIF (`ravif` + `avif-decode`), and lossless PNG.
+- **Clean input normalization:** Automatic EXIF orientation baking on decode, alpha-over-white matte compositing for transparent PNG/WebP/AVIF/clipboard images, and clear detection of unsupported HEIC/HEIF files.
+- **2006–2024 Internet Lifecycle Simulator:** Exact 16-stage historical decay pipeline (`Natural` 420 px Google cache surface or `Medium` 700 px q35 surface) with deterministic `StdRng` seeds.
+- **Composable Platform Route Engine:** Chain any sequence of 21 built-in platform profiles from `assets/platforms.json` (WhatsApp, Facebook, X/Twitter, Instagram, Telegram, Signal, WeChat, Discord, Carrier MMS, WebP & AVIF CDNs, 1.5× / 3× DPR phone screenshots, 20 px watermark crops, YCbCr moldy-green drift, and BT.601 ↔ BT.709 video matrix mismatches).
+- **Deep-Fry Presets:** Multi-generation `classic`, `deepfried`, and `lowres` pipelines.
+- **Bundle Exporter:** Export `timeline/`, `manifest.json`, `contact_sheet.jpg`, `decay.gif`, and final frame for both **Lifecycle** and **Custom Route** runs.
+
+### Forensic Analyzer (`crust analyze` & Studio Telemetry)
+- Dimensions, file size, `bpp`, and `B/px`
+- Direct JPEG marker parsing (`SOF0`/`SOF2`, `DQT`, `APP0` JFIF density, `APP13` Photoshop IRB) for `qY/qC` estimation and scan mode (`base` / `prog`)
+- **Encoder fingerprinting:** Identifies Adobe Photoshop (`APP13`), Google `jpegli` (3 DQT tables), Windows GDI+ / MS Paint (96 dpi baseline), IJG / `libjpeg`, WebP, AVIF, and PNG
+- **Laplacian sharpness** variance
+- **8 px & period-adjusted (6–16 px) peak blockiness** to detect stretched macroblock grids after rescaling
+- **SSIMULACRA2** perceptual quality scoring against the original source
+
+### Native Desktop Studio (`crust-app`)
+- Dark-mode `eframe`/`egui` interface with non-blocking background worker thread, live stage progress bar, and **Cancel** button
+- Drag-and-drop file loading, **Paste** (`Ctrl/Cmd+V`), **Copy Final** (`Ctrl/Cmd+C`), and **Clear** controls
+- Interactive **Split Compare** wipe, **Pixel Peep** (nearest-neighbor zoom), pan/zoom canvas, and toggleable **8×8 DCT Grid** overlay
+- **Lifecycle** & **Route Hop** scrubbers with `←` / `→` keyboard stepping
+- Save & load custom routes as shareable `.json` presets
+
+---
+
+## Installation
+
+### Pre-built Binaries
+Download the latest archive for Linux (`x86_64`), macOS (`arm64` / `x86_64`), or Windows (`x86_64`) from the [GitHub Releases](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FReneromero08%2Fcrust-compressor%2Freleases) page. Each archive contains both `crust` (CLI) and `crust-app` (desktop GUI).
+
+### Build from Source
+
+Requires Rust (1.80+) and **`nasm`** (for `rav1d` AV1 decoding assembly on x86_64):
+
+- **Ubuntu / Debian:** `sudo apt-get install nasm libxkbcommon-dev libx11-dev libgl1-mesa-dev libwayland-dev pkg-config`
+- **macOS:** `brew install nasm`
+- **Windows:** `choco install nasm`
+
+```bash
+git clone https://github.com/Reneromero08/crust-compressor.git
+cd crust-compressor
+
+# Build release binaries (crust + crust-app)
+cargo build --release --workspace
+
+# Launch the desktop studio
+cargo run --release -p crust-app
+```
+
+> **Linux file dialogs:** `crust-app` uses `xdg-desktop-portal` by default to avoid GTK3 build dependencies. If your desktop environment does not provide a portal, build with `cargo build --release -p crust-app --features gtk3` (requires `libgtk-3-dev`).
+
+---
+
+## CLI Usage (`crust`)
+
+`life`, `route`, and `fry` accept either a **single image**, **multiple files**, or a **directory** (batch mode).
+
+```bash
+# 1. Run the 2006-2024 lifecycle simulator and export a full bundle
+crust life input.png --out ./out_bundle --surface natural --seed 7
+
+# 2. Run a custom platform route (single file output)
+crust route input.png \
+  --via whatsapp_standard,video_bt601_as_bt709,avif_cdn,phone_screenshot_dpr3x \
+  --seed 7 --out routed.jpg
+
+# 3. Run a custom route from a JSON preset and export a full bundle
+crust route input.png --preset custom_route.json --bundle --out ./route_bundle
+
+# 4. Batch deep-fry an entire folder of images
+crust fry ./memes_in --level deepfried --out ./memes_out
+
+# 5. Inspect forensic metrics & encoder fingerprints (with optional --ref for SSIMULACRA2)
+crust analyze --ref input.png input.png routed.jpg
+
+# 6. List all built-in platform profiles (table or --json)
+crust profiles
+```
+
+---
+
+## Desktop Studio Shortcuts
+
+| Shortcut / Control | Action |
+| --- | --- |
+| Drag & drop file | Load image onto canvas |
+| `Ctrl+V` / `Cmd+V` | Paste image from clipboard |
+| `Ctrl+C` / `Cmd+C` | Copy current output image to clipboard |
+| `←` / `→` | Step Lifecycle stage or Route hop scrubber |
+| Mouse wheel / drag | Zoom & pan canvas |
+
+---
 
 ## Workspace Layout
 
-- `crates/crust-core` — Pure processing & forensic engine (zero UI dependencies):
-  - Real encode→decode round-trips for **JPEG 4:2:0** (baseline & progressive), **lossy VP8 WebP**, **pure-Rust AV1/AVIF** (`ravif` + `avif-decode`), and **PNG**, with automatic **EXIF orientation baking** and **alpha-over-white matte compositing** on decode.
-  - SIMD resampling (`fast_image_resize`), mobile **DPR viewport scaling** (`1.5×` / `3×`) + **9:19 phone letterboxing**, and **non-mod-8 watermark cropping** (20 px).
-  - Seeded tolerance jitter with 1 px DCT grid slip, exact Display-P3 → sRGB ICC-strip chromaticity matrix, **BT.601 ↔ BT.709 color-matrix mismatch**, opt-in YCbCr floor-truncation moldy-green drift, and 8 px-aligned macroblock corruption.
-  - 16-stage 2006–2024 lifecycle (`natural` / `medium`), composable custom routes (`assets/platforms.json`), deep-fry presets (`classic`, `deepfried`, `lowres`), and cooperative progress/cancellation hooks.
-  - Forensic analyzer: JPEG DQT/SOF/APP0/APP13 header parser, **encoder fingerprinting** (Photoshop APP13, Google `jpegli` 3-DQT, Windows GDI+ 96 dpi, IJG, WebP, AVIF, PNG), `bpp` & `B/px`, Laplacian sharpness, **8 px & period-adjusted (6–16 px) peak blockiness**, and **SSIMULACRA2** perceptual scoring.
-  - Bundle exporters for both **Lifecycle** and **Custom Route** runs (`timeline/`, `manifest.json`, `contact_sheet.jpg`, `decay.gif`, final output).
-- `crates/crust-cli` — `crust` CLI binary (`life`, `route [--preset] [--bundle]`, `fry`, `analyze [--ref]`, `profiles [--json]`) with batch file/directory support.
-- `crates/crust-app` — Native `eframe`/`egui` dark-mode studio with background worker thread, live progress bar + **Cancel**, drag-and-drop & **clipboard Paste / Copy Final** (`Ctrl/Cmd+V` & `Ctrl/Cmd+C`), split compare wipe, nearest-neighbor Pixel Peep zoom, 8×8 DCT grid overlay, Lifecycle & Route hop scrubbers (`←` / `→` arrow keys), JSON route preset save/load, Lifecycle & Route bundle export, and live forensic telemetry.
-- `.github/workflows/` — Cross-platform CI (`ci.yml`, including `cargo fmt --check`, `clippy -D warnings`, and tests) and tagged release builder (`release.yml`) for Linux, macOS (arm64 & `macos-15-intel` x86_64), and Windows.
-
-## Quick Start
-
-```bash
-# Run all unit & forensic regression tests
-cargo test --workspace
-
-# Build release binaries
-cargo build --release --workspace
-
-# Launch the desktop GUI (optional `--features gtk3` on Linux without xdg-desktop-portal)
-cargo run --release -p crust-app
-
-# Run the CLI (single file or batch directory)
-cargo run --release -p crust-cli -- --help
-cargo run --release -p crust-cli -- life input.png --out ./out_bundle --surface natural --seed 7
-cargo run --release -p crust-cli -- route input.png --via whatsapp_standard,video_bt601_as_bt709,avif_cdn,phone_screenshot_dpr3x --bundle --out ./route_bundle
-cargo run --release -p crust-cli -- fry ./memes_dir --level deepfried --out ./fried_dir
-cargo run --release -p crust-cli -- analyze --ref input.png routed.jpg
-cargo run --release -p crust-cli -- profiles
+```text
+crust-compressor/
+├── assets/platforms.json       # Embedded platform profile catalog (schema v3)
+├── crates/
+│   ├── crust-core/             # Pure processing, codecs, forensics, and bundle export
+│   ├── crust-cli/              # `crust` command-line binary
+│   └── crust-app/              # `crust-app` native egui/eframe desktop studio
+├── tests/forensic_regression.rs
+├── .github/workflows/          # Cross-platform CI & tagged release builds
+├── COMPRESSIONS.md             # Deep dive into every codec, profile, and artifact mechanism
+├── CHANGELOG.md
+└── LICENSE
 ```
 
-See [CHANGELOG.md](CHANGELOG.md) for the full release history. Licensed under [MIT](LICENSE).
+## Development & Testing
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --release -- --nocapture
+```
+
+See [CHANGELOG.md](https://www.google.com/search?q=CHANGELOG.md) for the complete version history. Licensed under the [MIT License](https://www.google.com/search?q=LICENSE).
