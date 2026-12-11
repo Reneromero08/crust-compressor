@@ -452,3 +452,38 @@ fn compute_blockiness_spectrum(img: &RgbImage) -> (f64, f64, u8) {
     }
     (b8, peak, peak_period)
 }
+
+/// Compute a gain-amplified per-channel absolute difference map between `baseline` and `current`.
+/// If dimensions differ, `baseline` is resampled to match `current`.
+pub fn compute_amplified_diff(baseline: &RgbImage, current: &RgbImage, gain: f32) -> RgbImage {
+    let aligned_owned;
+    let base: &RgbImage = if baseline.dimensions() == current.dimensions() {
+        baseline
+    } else {
+        aligned_owned = crate::resample::resize_exact(
+            baseline,
+            current.width(),
+            current.height(),
+            crate::resample::ResampleFilter::Bilinear,
+        )
+        .unwrap_or_else(|_| current.clone());
+        &aligned_owned
+    };
+
+    let g = gain.max(1.0);
+    let mut out = RgbImage::new(current.width(), current.height());
+    for (o, (b, c)) in out.pixels_mut().zip(base.pixels().zip(current.pixels())) {
+        let dr = ((c[0] as i16 - b[0] as i16).abs() as f32 * g).clamp(0.0, 255.0) as u8;
+        let dg = ((c[1] as i16 - b[1] as i16).abs() as f32 * g).clamp(0.0, 255.0) as u8;
+        let db = ((c[2] as i16 - b[2] as i16).abs() as f32 * g).clamp(0.0, 255.0) as u8;
+        *o = image::Rgb([dr, dg, db]);
+    }
+    out
+}
+
+/// Compute an Error Level Analysis (ELA) heatmap by re-encoding `current` at JPEG `quality`
+/// (typically 90) and amplifying the pixel difference by `gain` (typically 15.0).
+pub fn compute_ela(current: &RgbImage, quality: u8, gain: f32) -> anyhow::Result<RgbImage> {
+    let reencoded = crate::codec::roundtrip_jpeg(current, quality, false)?;
+    Ok(compute_amplified_diff(current, &reencoded.rgb, gain))
+}

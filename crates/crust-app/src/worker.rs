@@ -1,7 +1,8 @@
+use crate::history::OpKind;
 use crust_core::{
     export_lifecycle_bundle, export_route_bundle, run_fry_with_preview, run_lifecycle_with_preview,
-    run_route_with_preview, ExportSummary, ForensicReport, FryLevel, FryResult, LifecycleRun,
-    RouteRun, Surface,
+    run_route_with_preview, EncodedFrame, ExportSummary, ForensicReport, FryLevel, FryResult,
+    LifecycleRun, RouteRun, Surface,
 };
 use image::RgbImage;
 use std::path::PathBuf;
@@ -39,6 +40,13 @@ pub fn accept_preview(active_job_id: Option<u64>, slot: &PreviewSlot) -> Option<
     }
 }
 
+pub struct ChainStepResult {
+    pub label: String,
+    pub kind: OpKind,
+    pub frame: EncodedFrame,
+    pub report: ForensicReport,
+}
+
 pub enum WorkerRequest {
     RunLifecycle {
         job_id: u64,
@@ -63,6 +71,13 @@ pub enum WorkerRequest {
         image: RgbImage,
         level: FryLevel,
         seed: u64,
+    },
+    RunChain {
+        job_id: u64,
+        cancel: Arc<AtomicBool>,
+        preview_slot: PreviewSlot,
+        image: RgbImage,
+        ops: Vec<OpKind>,
     },
     ExportLifecycleBundle {
         out_dir: PathBuf,
@@ -94,6 +109,10 @@ pub enum WorkerResponse {
     Fry {
         job_id: u64,
         result: Result<FryResult, String>,
+    },
+    Chain {
+        job_id: u64,
+        result: Result<Vec<ChainStepResult>, String>,
     },
     Export(Result<ExportSummary, String>),
 }
@@ -240,6 +259,27 @@ impl WorkerHandle {
                             result: res,
                         }
                     }
+                    WorkerRequest::RunChain {
+                        job_id,
+                        cancel,
+                        preview_slot,
+                        image,
+                        ops,
+                    } => {
+                        let res = run_chain_ops(
+                            &image,
+                            &ops,
+                            job_id,
+                            &cancel,
+                            &preview_slot,
+                            &res_tx,
+                            &ctx,
+                        );
+                        WorkerResponse::Chain {
+                            job_id,
+                            result: res,
+                        }
+                    }
                     WorkerRequest::ExportLifecycleBundle {
                         out_dir,
                         source_report,
@@ -270,6 +310,150 @@ impl WorkerHandle {
             rx: res_rx,
         }
     }
+}
+
+fn run_chain_ops(
+    initial: &RgbImage,
+    ops: &[OpKind],
+    job_id: u64,
+    cancel: &Arc<AtomicBool>,
+    preview_slot: &PreviewSlot,
+    res_tx: &Sender<WorkerResponse>,
+    ctx: &egui::Context,
+) -> Result<Vec<ChainStepResult>, String> {
+    let mut current = initial.clone();
+    let mut out = Vec::with_capacity(ops.len());
+    let total_ops = ops.len();
+
+    for (idx, op) in ops.iter().enumerate() {
+        let step_num = idx + 1;
+        match op {
+            OpKind::Lifecycle { surface, seed } => {
+                let run = run_lifecycle_with_preview(
+                    &current,
+                    *surface,
+                    *seed,
+                    cancel,
+                    |cur, tot, label| {
+                        let _ = res_tx.send(WorkerResponse::Progress {
+                            job_id,
+                            current: cur,
+                            total: tot,
+                            label: format!("Step {step_num}/{total_ops} · {label}"),
+                        });
+                        ctx.request_repaint();
+                    },
+                    |cur, tot, stage| {
+                        publish_preview(
+                            preview_slot,
+                            PreviewFrame {
+                                job_id,
+                                current: cur,
+                                total: tot,
+                                label: format!(
+                                    "Step {step_num}/{total_ops} · {} ({})",
+                                    stage.platform, stage.date
+                                ),
+                                rgb: Arc::new(stage.frame.rgb.clone()),
+                                report: stage.report.clone(),
+                            },
+                        );
+                        ctx.request_repaint();
+                    },
+                )
+                .map_err(|e| format!("{:#}", e))?;
+                let fin = run.final_stage();
+                current = fin.frame.rgb.clone();
+                out.push(ChainStepResult {
+                    label: format!("Lifecycle ({})", run.surface.as_str()),
+                    kind: op.clone(),
+                    frame: fin.frame.clone(),
+                    report: fin.report.clone(),
+                });
+            }
+            OpKind::Route { profiles, seed } => {
+                let run = run_route_with_preview(
+                    &current,
+                    profiles,
+                    *seed,
+                    cancel,
+                    |cur, tot, label| {
+                        let _ = res_tx.send(WorkerResponse::Progress {
+                            job_id,
+                            current: cur,
+                            total: tot,
+                            label: format!("Step {step_num}/{total_ops} · {label}"),
+                        });
+                        ctx.request_repaint();
+                    },
+                    |cur, tot, hop| {
+                        publish_preview(
+                            preview_slot,
+                            PreviewFrame {
+                                job_id,
+                                current: cur,
+                                total: tot,
+                                label: format!("Step {step_num}/{total_ops} · {}", hop.label),
+                                rgb: Arc::new(hop.frame.rgb.clone()),
+                                report: hop.report.clone(),
+                            },
+                        );
+                        ctx.request_repaint();
+                    },
+                )
+                .map_err(|e| format!("{:#}", e))?;
+                let fin = run.final_hop();
+                current = fin.frame.rgb.clone();
+                out.push(ChainStepResult {
+                    label: format!("Route ({} hops)", run.hops.len()),
+                    kind: op.clone(),
+                    frame: fin.frame.clone(),
+                    report: fin.report.clone(),
+                });
+            }
+            OpKind::Fry { level, seed } => {
+                let res = run_fry_with_preview(
+                    &current,
+                    *level,
+                    *seed,
+                    cancel,
+                    |cur, tot, label| {
+                        let _ = res_tx.send(WorkerResponse::Progress {
+                            job_id,
+                            current: cur,
+                            total: tot,
+                            label: format!("Step {step_num}/{total_ops} · {label}"),
+                        });
+                        ctx.request_repaint();
+                    },
+                    |cur, tot, pass| {
+                        publish_preview(
+                            preview_slot,
+                            PreviewFrame {
+                                job_id,
+                                current: cur,
+                                total: tot,
+                                label: format!("Step {step_num}/{total_ops} · {}", pass.label),
+                                rgb: Arc::new(pass.frame.rgb.clone()),
+                                report: pass.report.clone(),
+                            },
+                        );
+                        ctx.request_repaint();
+                    },
+                )
+                .map_err(|e| format!("{:#}", e))?;
+                current = res.frame.rgb.clone();
+                out.push(ChainStepResult {
+                    label: format!("Fry ({})", res.level.as_str()),
+                    kind: op.clone(),
+                    frame: res.frame,
+                    report: res.report,
+                });
+            }
+        }
+    }
+
+    Ok(out)
 }
 
 #[cfg(test)]

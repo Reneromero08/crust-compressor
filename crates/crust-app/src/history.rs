@@ -113,6 +113,11 @@ impl OpStack {
         &self.ops
     }
 
+    /// Operations currently applied up to `cursor`.
+    pub fn applied(&self) -> &[HistoryOp] {
+        &self.ops[..self.cursor]
+    }
+
     pub fn current(&self) -> Option<&HistoryOp> {
         self.cursor.checked_sub(1).and_then(|i| self.ops.get(i))
     }
@@ -121,6 +126,38 @@ impl OpStack {
     /// the base/original image.
     pub fn previous(&self) -> Option<&HistoryOp> {
         self.cursor.checked_sub(2).and_then(|i| self.ops.get(i))
+    }
+}
+
+pub const CHAIN_RECIPE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChainRecipe {
+    pub version: u32,
+    pub ops: Vec<OpKind>,
+}
+
+impl ChainRecipe {
+    pub fn from_stack(stack: &OpStack) -> Self {
+        Self {
+            version: CHAIN_RECIPE_VERSION,
+            ops: stack.applied().iter().map(|op| op.kind.clone()).collect(),
+        }
+    }
+
+    pub fn to_json_pretty(&self) -> anyhow::Result<String> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    pub fn from_json(raw: &str) -> anyhow::Result<Self> {
+        let recipe: Self = serde_json::from_str(raw)?;
+        if recipe.version != CHAIN_RECIPE_VERSION {
+            anyhow::bail!("unsupported chain recipe version {}", recipe.version);
+        }
+        if recipe.ops.is_empty() {
+            anyhow::bail!("chain recipe contains no operations");
+        }
+        Ok(recipe)
     }
 }
 
@@ -206,5 +243,43 @@ mod tests {
         assert!(stack.redo());
         let decoded = stack.current().unwrap().output.decode_rgb().unwrap();
         assert_eq!(decoded.dimensions(), avif_hop.frame.rgb.dimensions());
+    }
+
+    #[test]
+    fn chain_recipe_roundtrip_json() {
+        let mut stack = OpStack::default();
+        stack.push(dummy_op("Fry (classic)"));
+        let img = image::RgbImage::from_pixel(16, 16, image::Rgb([60, 120, 180]));
+        let frame = roundtrip_jpeg(&img, 70, false).unwrap();
+        let report = analyze_image(&frame.bytes, &frame.rgb);
+        stack.push(HistoryOp {
+            label: "Route (2 hops)".into(),
+            kind: OpKind::Route {
+                profiles: vec!["whatsapp_standard".into(), "avif_cdn".into()],
+                seed: 42,
+            },
+            output: CompactFrame::from_encoded(&frame),
+            report,
+            cumulative_ssim2: None,
+        });
+
+        let recipe = ChainRecipe::from_stack(&stack);
+        assert_eq!(recipe.version, CHAIN_RECIPE_VERSION);
+        assert_eq!(recipe.ops.len(), 2);
+
+        let json = recipe.to_json_pretty().unwrap();
+        let parsed = ChainRecipe::from_json(&json).unwrap();
+        assert_eq!(parsed.ops.len(), 2);
+        assert!(matches!(
+            parsed.ops[0],
+            OpKind::Fry {
+                level: FryLevel::Classic,
+                seed: 1
+            }
+        ));
+        assert!(matches!(parsed.ops[1], OpKind::Route { seed: 42, .. }));
+
+        assert!(ChainRecipe::from_json(r#"{"version": 99, "ops": []}"#).is_err());
+        assert!(ChainRecipe::from_json(r#"{"version": 1, "ops": []}"#).is_err());
     }
 }

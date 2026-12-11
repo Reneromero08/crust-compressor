@@ -6,13 +6,14 @@ mod panels;
 mod theme;
 mod worker;
 
-use canvas::CanvasState;
+use canvas::{CanvasState, InspectMode};
 use crust_core::{
-    analyze_image, composite_rgba_pixel, compute_ssimulacra2, decode_image_bytes, roundtrip_png,
-    EncodedFrame, ForensicReport, FryLevel, LifecycleRun, RoutePreset, RouteRun, Surface,
+    analyze_image, composite_rgba_pixel, compute_amplified_diff, compute_ela, compute_ssimulacra2,
+    decode_image_bytes, roundtrip_png, EncodedFrame, ForensicReport, FryLevel, LifecycleRun,
+    RoutePreset, RouteRun, Surface,
 };
 use eframe::egui;
-use history::{CompactFrame, CompareTarget, HistoryOp, OpKind, OpStack};
+use history::{ChainRecipe, CompactFrame, CompareTarget, HistoryOp, OpKind, OpStack};
 use image::RgbImage;
 use panels::{draw_left_sidebar, draw_right_telemetry, AppMode, SidebarAction, SidebarParams};
 use std::borrow::Cow;
@@ -49,6 +50,8 @@ enum ViewAction {
     CompareOriginal,
     TogglePeep,
     ToggleGrid,
+    ToggleDiff,
+    ToggleEla,
     ResetZoom,
 }
 
@@ -153,8 +156,10 @@ struct CrustApp {
 
     history: OpStack,
     compare_target: CompareTarget,
+    compare_rgb: Option<RgbImage>,
     compare_tex: Option<egui::TextureHandle>,
     compare_report: Option<ForensicReport>,
+    inspect_tex: Option<egui::TextureHandle>,
     last_compare_target: CompareTarget,
     next_job_id: u64,
     active_job_id: Option<u64>,
@@ -210,8 +215,10 @@ impl CrustApp {
             original_tex: None,
             history: OpStack::default(),
             compare_target: CompareTarget::Previous,
+            compare_rgb: None,
             compare_tex: None,
             compare_report: None,
+            inspect_tex: None,
             last_compare_target: CompareTarget::Previous,
             next_job_id: 1,
             active_job_id: None,
@@ -306,6 +313,13 @@ impl CrustApp {
             };
             app.last_compare_target = app.compare_target;
         }
+        if let Ok(inspect) = std::env::var("CRUST_UI_INSPECT") {
+            app.canvas.inspect_mode = match inspect.as_str() {
+                "diff" => InspectMode::Diff,
+                "ela" => InspectMode::Ela,
+                _ => InspectMode::Normal,
+            };
+        }
         app
     }
 
@@ -397,7 +411,9 @@ impl CrustApp {
                     Ok(rgb) => {
                         self.compare_tex =
                             Some(rgb_to_texture(ctx, "compare", &rgb, self.canvas.pixel_peep));
+                        self.compare_rgb = Some(rgb);
                         self.compare_report = Some(prev.report.clone());
+                        self.rebuild_inspect_texture(ctx);
                         return;
                     }
                     Err(e) => {
@@ -406,8 +422,49 @@ impl CrustApp {
                 }
             }
         }
+        self.compare_rgb = self.original_img.clone();
         self.compare_tex = self.original_tex.clone();
         self.compare_report = self.original_report.clone();
+        self.rebuild_inspect_texture(ctx);
+    }
+
+    fn rebuild_inspect_texture(&mut self, ctx: &egui::Context) {
+        const DIFF_GAIN: f32 = 8.0;
+        const ELA_QUALITY: u8 = 90;
+        const ELA_GAIN: f32 = 15.0;
+        match self.canvas.inspect_mode {
+            InspectMode::Normal => {
+                self.inspect_tex = None;
+            }
+            InspectMode::Diff => {
+                let base = self.compare_rgb.as_ref().or(self.original_img.as_ref());
+                let cur = self.current_frame.as_ref().map(|f| &f.rgb);
+                self.inspect_tex = match (base, cur) {
+                    (Some(b), Some(c)) => {
+                        let diff = compute_amplified_diff(b, c, DIFF_GAIN);
+                        Some(rgb_to_texture(
+                            ctx,
+                            "inspect",
+                            &diff,
+                            self.canvas.pixel_peep,
+                        ))
+                    }
+                    _ => None,
+                };
+            }
+            InspectMode::Ela => {
+                let target = self
+                    .current_frame
+                    .as_ref()
+                    .map(|f| &f.rgb)
+                    .or(self.original_img.as_ref());
+                self.inspect_tex = target.and_then(|img| {
+                    compute_ela(img, ELA_QUALITY, ELA_GAIN)
+                        .ok()
+                        .map(|ela| rgb_to_texture(ctx, "inspect", &ela, self.canvas.pixel_peep))
+                });
+            }
+        }
     }
 
     fn undo_history(&mut self, ctx: &egui::Context) {
@@ -530,8 +587,10 @@ impl CrustApp {
         self.original_report = Some(report);
         self.original_tex = Some(tex);
         self.history.clear();
+        self.compare_rgb = None;
         self.compare_tex = None;
         self.compare_report = None;
+        self.inspect_tex = None;
         self.active_job_id = None;
         self.active_cancel = None;
         self.active_preview = None;
@@ -557,8 +616,10 @@ impl CrustApp {
         self.original_report = None;
         self.original_tex = None;
         self.history.clear();
+        self.compare_rgb = None;
         self.compare_tex = None;
         self.compare_report = None;
+        self.inspect_tex = None;
         self.active_job_id = None;
         self.active_cancel = None;
         self.active_preview = None;
@@ -692,6 +753,7 @@ impl CrustApp {
                     &stage.frame.rgb,
                     self.canvas.pixel_peep,
                 ));
+                self.rebuild_inspect_texture(ctx);
             }
         }
     }
@@ -713,6 +775,7 @@ impl CrustApp {
                     &hop.frame.rgb,
                     self.canvas.pixel_peep,
                 ));
+                self.rebuild_inspect_texture(ctx);
             }
         }
     }
@@ -1021,6 +1084,51 @@ impl CrustApp {
                                 "Deep-fry cancelled — reverted to previous step".to_string()
                             } else {
                                 format!("Deep-fry error: {}", e)
+                            };
+                            self.sync_view_to_cursor(ctx);
+                        }
+                    }
+                }
+                WorkerResponse::Chain { job_id, result } => {
+                    if self.active_job_id != Some(job_id) {
+                        continue;
+                    }
+                    self.busy = false;
+                    self.progress = None;
+                    self.active_job_id = None;
+                    self.active_cancel = None;
+                    self.active_preview = None;
+                    match result {
+                        Ok(steps) => {
+                            let count = steps.len();
+                            for step in steps {
+                                let cumulative = if self.history.cursor() >= 1 {
+                                    self.original_img
+                                        .as_ref()
+                                        .and_then(|orig| compute_ssimulacra2(orig, &step.frame.rgb))
+                                } else {
+                                    None
+                                };
+                                self.history.push(HistoryOp {
+                                    label: step.label,
+                                    kind: step.kind,
+                                    output: CompactFrame::from_encoded(&step.frame),
+                                    report: step.report,
+                                    cumulative_ssim2: cumulative,
+                                });
+                            }
+                            self.lifecycle_run = None;
+                            self.route_run = None;
+                            self.scrub_stage = 0;
+                            self.route_scrub_hop = 0;
+                            self.status_message = format!("Chain recipe complete ({count} steps)");
+                            self.sync_view_to_cursor(ctx);
+                        }
+                        Err(e) => {
+                            self.status_message = if e.contains("cancelled") {
+                                "Chain recipe cancelled — reverted to previous step".to_string()
+                            } else {
+                                format!("Chain recipe error: {}", e)
                             };
                             self.sync_view_to_cursor(ctx);
                         }
@@ -1435,6 +1543,62 @@ impl eframe::App for CrustApp {
                     }
                 }
             }
+            SidebarAction::SaveChainRecipe => {
+                if self.history.cursor() > 0 {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Chain Recipe JSON", &["json"])
+                        .set_file_name("crust_chain_recipe.json")
+                        .save_file()
+                    {
+                        let recipe = ChainRecipe::from_stack(&self.history);
+                        match recipe
+                            .to_json_pretty()
+                            .map_err(|e| e.to_string())
+                            .and_then(|json| fs::write(&path, json).map_err(|e| e.to_string()))
+                        {
+                            Ok(_) => {
+                                self.status_message =
+                                    format!("Saved chain recipe ({} steps)", recipe.ops.len());
+                            }
+                            Err(e) => {
+                                self.status_message = format!("Chain save failed: {}", e);
+                            }
+                        }
+                    }
+                }
+            }
+            SidebarAction::LoadChainRecipe => {
+                if let Some(img) = self.active_input_rgb() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Chain Recipe JSON", &["json"])
+                        .pick_file()
+                    {
+                        match fs::read_to_string(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|raw| ChainRecipe::from_json(&raw).map_err(|e| e.to_string()))
+                        {
+                            Ok(recipe) => {
+                                let (job_id, cancel, preview_slot) = self.begin_job();
+                                let count = recipe.ops.len();
+                                self.progress =
+                                    Some((0, count, "Running chain recipe…".to_string()));
+                                self.status_message =
+                                    format!("Running chain recipe ({count} steps)…");
+                                let _ = self.worker.tx.send(WorkerRequest::RunChain {
+                                    job_id,
+                                    cancel,
+                                    preview_slot,
+                                    image: img,
+                                    ops: recipe.ops,
+                                });
+                            }
+                            Err(e) => {
+                                self.status_message = format!("Chain load failed: {}", e);
+                            }
+                        }
+                    }
+                }
+            }
             SidebarAction::JumpTo(target) => {
                 self.jump_to_cursor(target, ctx);
             }
@@ -1539,6 +1703,28 @@ impl eframe::App for CrustApp {
                                 if theme::toggle(ui, self.canvas.show_dct_grid, "Grid").clicked() {
                                     action = ViewAction::ToggleGrid;
                                 }
+                                if theme::toggle(
+                                    ui,
+                                    self.canvas.inspect_mode == InspectMode::Diff,
+                                    "Diff",
+                                )
+                                .on_hover_text("8× amplified difference vs comparison baseline")
+                                .clicked()
+                                {
+                                    action = ViewAction::ToggleDiff;
+                                }
+                                if theme::toggle(
+                                    ui,
+                                    self.canvas.inspect_mode == InspectMode::Ela,
+                                    "ELA",
+                                )
+                                .on_hover_text(
+                                    "Error Level Analysis (re-encoded at JPEG q90, 15× gain)",
+                                )
+                                .clicked()
+                                {
+                                    action = ViewAction::ToggleEla;
+                                }
                                 action
                             },
                             |ui| {
@@ -1577,6 +1763,23 @@ impl eframe::App for CrustApp {
                     ViewAction::ToggleGrid => {
                         self.canvas.show_dct_grid = !self.canvas.show_dct_grid;
                     }
+                    ViewAction::ToggleDiff => {
+                        self.canvas.inspect_mode = if self.canvas.inspect_mode == InspectMode::Diff
+                        {
+                            InspectMode::Normal
+                        } else {
+                            InspectMode::Diff
+                        };
+                        self.rebuild_inspect_texture(ctx);
+                    }
+                    ViewAction::ToggleEla => {
+                        self.canvas.inspect_mode = if self.canvas.inspect_mode == InspectMode::Ela {
+                            InspectMode::Normal
+                        } else {
+                            InspectMode::Ela
+                        };
+                        self.rebuild_inspect_texture(ctx);
+                    }
                     _ => {}
                 }
                 if matches!(right_action, ViewAction::ResetZoom) {
@@ -1588,12 +1791,27 @@ impl eframe::App for CrustApp {
                     self.sync_view_to_cursor(ctx);
                 }
 
+                let active_right_tex = match self.canvas.inspect_mode {
+                    InspectMode::Normal => self.processed_tex.as_ref(),
+                    InspectMode::Diff | InspectMode::Ela => {
+                        self.inspect_tex.as_ref().or(self.processed_tex.as_ref())
+                    }
+                };
+                let effective_right_tag = if self.busy {
+                    right_tag
+                } else {
+                    match self.canvas.inspect_mode {
+                        InspectMode::Normal => right_tag,
+                        InspectMode::Diff => "DIFF 8×",
+                        InspectMode::Ela => "ELA Q90",
+                    }
+                };
                 self.canvas.draw(
                     ui,
                     self.compare_tex.as_ref().or(self.original_tex.as_ref()),
-                    self.processed_tex.as_ref(),
+                    active_right_tex,
                     left_tag,
-                    right_tag,
+                    effective_right_tag,
                 );
             });
 

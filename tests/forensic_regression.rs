@@ -1,8 +1,9 @@
 use crust_core::{
-    analyze_image, compute_ssimulacra2, decode_image_bytes, export_route_bundle, resize_exact,
-    roundtrip_avif, roundtrip_jpeg, roundtrip_webp, run_fry, run_fry_with_preview, run_lifecycle,
-    run_lifecycle_with_preview, run_lifecycle_with_progress, run_route, run_route_with_preview,
-    run_route_with_progress, CodecFormat, FryLevel, ResampleFilter, Surface,
+    analyze_image, compute_amplified_diff, compute_ela, compute_ssimulacra2, decode_image_bytes,
+    export_route_bundle, resize_exact, roundtrip_avif, roundtrip_jpeg, roundtrip_webp, run_fry,
+    run_fry_with_preview, run_lifecycle, run_lifecycle_with_preview, run_lifecycle_with_progress,
+    run_route, run_route_with_preview, run_route_with_progress, CodecFormat, FryLevel,
+    ResampleFilter, Surface,
 };
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Cursor;
@@ -612,4 +613,28 @@ fn adaptive_target_kb_enforces_signal_and_mms_budgets() {
         "mms_carrier should step down from q75 on noisy 1600x1200 input, got q{}",
         mms_hop.frame.quality
     );
+}
+
+#[test]
+fn amplified_diff_and_ela_detect_compression_error() {
+    let src = build_synthetic_test_image();
+    let small = resize_exact(&src, 320, 240, ResampleFilter::Lanczos).unwrap();
+
+    // Identical images yield an all-zero diff map.
+    let zero_diff = compute_amplified_diff(&small, &small, 8.0);
+    assert!(zero_diff.as_raw().iter().all(|&v| v == 0));
+
+    // Compressed vs clean yields non-zero amplified diff, including across mismatched dimensions.
+    let compressed = roundtrip_jpeg(&small, 25, false).unwrap();
+    let diff = compute_amplified_diff(&small, &compressed.rgb, 8.0);
+    assert!(diff.as_raw().iter().any(|&v| v > 20));
+
+    let resized_diff = compute_amplified_diff(&src, &compressed.rgb, 8.0);
+    assert_eq!(resized_diff.dimensions(), compressed.rgb.dimensions());
+    assert!(resized_diff.as_raw().iter().any(|&v| v > 20));
+
+    // ELA on a compressed image produces non-zero residual error map with matching dimensions.
+    let ela = compute_ela(&compressed.rgb, 90, 15.0).unwrap();
+    assert_eq!(ela.dimensions(), compressed.rgb.dimensions());
+    assert!(ela.as_raw().iter().any(|&v| v > 15));
 }

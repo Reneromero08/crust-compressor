@@ -10,7 +10,10 @@ pub mod profiles;
 pub mod resample;
 pub mod route;
 
-pub use analyze::{analyze_image, analyze_image_with_ref, compute_ssimulacra2, ForensicReport};
+pub use analyze::{
+    analyze_image, analyze_image_with_ref, compute_amplified_diff, compute_ela,
+    compute_ssimulacra2, ForensicReport,
+};
 pub use codec::{
     composite_rgba_pixel, decode_image_bytes, roundtrip, roundtrip_avif, roundtrip_jpeg,
     roundtrip_png, roundtrip_webp, CodecFormat, EncodedFrame,

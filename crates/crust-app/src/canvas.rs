@@ -2,6 +2,14 @@ use egui::{Color32, FontFamily, FontId, Pos2, Rect, Sense, Stroke, TextureHandle
 
 use crate::theme;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectMode {
+    #[default]
+    Normal,
+    Diff,
+    Ela,
+}
+
 pub struct CanvasState {
     pub zoom: f32,
     pub pan: Vec2,
@@ -9,6 +17,7 @@ pub struct CanvasState {
     pub split_ratio: f32,
     pub pixel_peep: bool,
     pub show_dct_grid: bool,
+    pub inspect_mode: InspectMode,
     dragging_split: bool,
 }
 
@@ -21,6 +30,7 @@ impl Default for CanvasState {
             split_ratio: 0.5,
             pixel_peep: false,
             show_dct_grid: false,
+            inspect_mode: InspectMode::Normal,
             dragging_split: false,
         }
     }

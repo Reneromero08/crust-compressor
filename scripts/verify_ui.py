@@ -130,6 +130,7 @@ def random_session_env(rng: random.Random, profile_ids: list[str]) -> dict[str, 
         "CRUST_UI_PIXEL_PEEP": "1" if peep else "0",
         "CRUST_UI_GRID": "1" if grid else "0",
         "CRUST_UI_COMPARE": compare,
+        "CRUST_UI_INSPECT": rng.choice(["normal", "normal", "diff", "ela"]),
         "CRUST_UI_SCREENSHOT_AFTER_RUN": "1",
         "CRUST_UI_EXIT_AFTER_SCREENSHOT": "1",
     }
@@ -224,12 +225,33 @@ def main() -> int:
     shot3_png = run_dir / "03_crunchy_small_enlarged.png"
     run_capture(binary, shot3_env, "1280x820", shot3_png)
 
+    # Shot 4: Dedicated Amplified Diff or ELA inspection shot at 1280x820.
+    shot4_inspect = rng.choice(["diff", "ela"])
+    shot4_env = {
+        "CRUST_UI_IMAGE": str(main_img),
+        "CRUST_UI_DEMO": rng.choice(["deepfry", "route"]),
+        "CRUST_UI_FRY_LEVEL": "classic",
+        "CRUST_UI_ROUTE": "whatsapp_standard,facebook_legacy",
+        "CRUST_UI_SEED": str(rng.randint(1, 999_999)),
+        "CRUST_UI_ZOOM": "1.25",
+        "CRUST_UI_PIXEL_PEEP": "0",
+        "CRUST_UI_SPLIT": "1",
+        "CRUST_UI_GRID": "0",
+        "CRUST_UI_COMPARE": "original",
+        "CRUST_UI_INSPECT": shot4_inspect,
+        "CRUST_UI_SCREENSHOT_AFTER_RUN": "1",
+        "CRUST_UI_EXIT_AFTER_SCREENSHOT": "1",
+    }
+    shot4_png = run_dir / f"04_inspect_{shot4_inspect}_1280x820.png"
+    run_capture(binary, shot4_env, "1280x820", shot4_png)
+
     manifest = {
         "timestamp": stamp,
         "shots": [
             {"file": shot1_png.name, "size": "1280x820", "env": shot1_env},
             {"file": shot2_png.name, "size": "920x600", "env": shot2_env},
             {"file": shot3_png.name, "size": "1280x820", "env": shot3_env},
+            {"file": shot4_png.name, "size": "1280x820", "env": shot4_env},
         ],
     }
     (run_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

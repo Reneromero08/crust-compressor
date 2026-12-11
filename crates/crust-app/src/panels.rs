@@ -25,6 +25,8 @@ pub enum SidebarAction {
     RouteScrubChanged,
     SaveRoutePreset,
     LoadRoutePreset,
+    SaveChainRecipe,
+    LoadChainRecipe,
     JumpTo(usize),
 }
 
@@ -348,6 +350,31 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                     divider(ui);
                     ui.add_space(12.0);
                     ui.label(theme::dim("Chain"));
+                    ui.horizontal(|ui| {
+                        let half = (ui.available_width() - 8.0) / 2.0;
+                        let can_save_chain = !busy && history.cursor() > 0;
+                        if ui
+                            .add_enabled(
+                                can_save_chain,
+                                egui::Button::new("Save Chain").min_size(Vec2::new(half, 22.0)),
+                            )
+                            .on_hover_text("Save applied chain steps as a reusable JSON recipe")
+                            .clicked()
+                        {
+                            action = SidebarAction::SaveChainRecipe;
+                        }
+                        let can_load_chain = !busy && has_image;
+                        if ui
+                            .add_enabled(
+                                can_load_chain,
+                                egui::Button::new("Load Chain").min_size(Vec2::new(half, 22.0)),
+                            )
+                            .on_hover_text("Load and run a saved chain JSON recipe")
+                            .clicked()
+                        {
+                            action = SidebarAction::LoadChainRecipe;
+                        }
+                    });
                     chain_list(ui, history, &mut action);
                 });
         });
