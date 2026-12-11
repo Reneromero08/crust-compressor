@@ -3156,6 +3156,22 @@ impl eframe::App for CrustApp {
 }
 
 fn main() -> eframe::Result<()> {
+    // winit 0.30 has no native Wayland file drag-and-drop. Prefer XWayland when
+    // it is available so Nautilus drops work; CRUST_WAYLAND=1 keeps native Wayland.
+    #[cfg(target_os = "linux")]
+    {
+        let has_x11 = std::env::var_os("DISPLAY")
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
+        let wayland_opt_in = env_flag("CRUST_WAYLAND").unwrap_or(false);
+        if has_x11 && !wayland_opt_in && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            std::env::remove_var("WAYLAND_DISPLAY");
+            eprintln!(
+                "crust: using XWayland for file drag-and-drop (set CRUST_WAYLAND=1 for native Wayland)"
+            );
+        }
+    }
+
     let inner_size = std::env::var("CRUST_UI_SIZE")
         .ok()
         .and_then(|raw| {
@@ -3169,7 +3185,10 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([920.0, 600.0])
             .with_drag_and_drop(true)
             .with_icon(Arc::new(build_app_icon()))
-            .with_title("crust v2.0 — Swiss Darkroom Compression Studio"),
+            .with_title(format!(
+                "crust v{} — Swiss Darkroom Compression Studio",
+                env!("CARGO_PKG_VERSION")
+            )),
         ..Default::default()
     };
 

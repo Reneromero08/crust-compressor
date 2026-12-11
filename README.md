@@ -51,6 +51,7 @@ Download the latest archive for Linux (`x86_64`), macOS (`arm64` / `x86_64`), or
 Requires Rust (**1.98+**, tested with 1.100.1) and **`nasm`** (for `rav1d` AV1 decoding assembly on x86_64):
 
 - **Ubuntu / Debian:** `sudo apt-get install nasm libxkbcommon-dev libx11-dev libgl1-mesa-dev libwayland-dev pkg-config`
+- **Linux / Wayland:** the desktop app defaults to XWayland so Nautilus file drag-and-drop works (winit 0.30 has no native Wayland DnD). Set `CRUST_WAYLAND=1` to force native Wayland; use **Open** or **Paste** there.
 - **macOS:** `brew install nasm`
 - **Windows:** `choco install nasm`
 

@@ -94,7 +94,7 @@ impl CanvasState {
                 painter.text(
                     egui::pos2(rect.center().x, rect.center().y + 12.0),
                     egui::Align2::CENTER_CENTER,
-                    "Wayland DnD requires XWayland (launch with WAYLAND_DISPLAY= crust-app)",
+                    "Native Wayland: file DnD unavailable — relaunch without CRUST_WAYLAND=1",
                     FontId::new(theme::FS_SM, FontFamily::Proportional),
                     theme::TEXT_OFF,
                 );
