@@ -35,8 +35,10 @@ impl CanvasState {
     pub fn draw(
         &mut self,
         ui: &mut egui::Ui,
-        original_tex: Option<&TextureHandle>,
+        compare_tex: Option<&TextureHandle>,
         processed_tex: Option<&TextureHandle>,
+        left_label: &str,
+        right_label: &str,
     ) {
         let available = ui.available_rect_before_wrap();
         let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
@@ -44,7 +46,7 @@ impl CanvasState {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(18, 19, 23));
 
-        let active_tex = processed_tex.or(original_tex);
+        let active_tex = processed_tex.or(compare_tex);
         let Some(display_tex) = active_tex else {
             painter.text(
                 rect.center(),
@@ -77,7 +79,7 @@ impl CanvasState {
         let img_rect = Rect::from_center_size(img_center, scaled_size);
 
         let divider_x = img_rect.left() + img_rect.width() * self.split_ratio;
-        let can_split = self.split_compare && original_tex.is_some() && processed_tex.is_some();
+        let can_split = self.split_compare && compare_tex.is_some() && processed_tex.is_some();
         let near_divider = can_split
             && response
                 .hover_pos()
@@ -117,14 +119,14 @@ impl CanvasState {
         let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
 
         if self.split_compare {
-            if let (Some(orig), Some(proc)) = (original_tex, processed_tex) {
+            if let (Some(compare), Some(proc)) = (compare_tex, processed_tex) {
                 let split_x = img_rect.left() + img_rect.width() * self.split_ratio;
 
                 let left_rect =
                     Rect::from_min_max(img_rect.min, Pos2::new(split_x, img_rect.max.y));
                 let left_uv =
                     Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(self.split_ratio, 1.0));
-                painter.image(orig.id(), left_rect, left_uv, Color32::WHITE);
+                painter.image(compare.id(), left_rect, left_uv, Color32::WHITE);
 
                 let right_rect =
                     Rect::from_min_max(Pos2::new(split_x, img_rect.min.y), img_rect.max);
@@ -142,14 +144,14 @@ impl CanvasState {
                 painter.text(
                     Pos2::new(img_rect.left() + 8.0, img_rect.top() + 8.0),
                     egui::Align2::LEFT_TOP,
-                    "ORIGINAL",
+                    left_label,
                     egui::FontId::monospace(11.0),
                     Color32::from_rgba_unmultiplied(255, 255, 255, 210),
                 );
                 painter.text(
                     Pos2::new(img_rect.right() - 8.0, img_rect.top() + 8.0),
                     egui::Align2::RIGHT_TOP,
-                    "PROCESSED",
+                    right_label,
                     egui::FontId::monospace(11.0),
                     Color32::from_rgba_unmultiplied(255, 210, 90, 230),
                 );

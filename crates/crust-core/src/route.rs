@@ -49,7 +49,14 @@ pub fn run_route<S: AsRef<str>>(
     seed: u64,
 ) -> Result<RouteRun> {
     let cancel = AtomicBool::new(false);
-    run_route_with_progress(input, profile_ids, seed, &cancel, |_, _, _| {})
+    run_route_with_preview(
+        input,
+        profile_ids,
+        seed,
+        &cancel,
+        |_, _, _| {},
+        |_, _, _| {},
+    )
 }
 
 /// Run an ordered list of platform profile IDs with cooperative cancellation and per-hop progress.
@@ -62,6 +69,29 @@ pub fn run_route_with_progress<S: AsRef<str>, F>(
 ) -> Result<RouteRun>
 where
     F: FnMut(usize, usize, &str),
+{
+    run_route_with_preview(
+        input,
+        profile_ids,
+        seed,
+        cancel,
+        |idx, total, label| on_progress(idx, total, label),
+        |_, _, _| {},
+    )
+}
+
+/// Run an ordered list of platform profile IDs, emitting each completed `RouteHopOutput` for live preview.
+pub fn run_route_with_preview<S: AsRef<str>, P, H>(
+    input: &RgbImage,
+    profile_ids: &[S],
+    seed: u64,
+    cancel: &AtomicBool,
+    mut on_progress: P,
+    mut on_hop: H,
+) -> Result<RouteRun>
+where
+    P: FnMut(usize, usize, &str),
+    H: FnMut(usize, usize, &RouteHopOutput),
 {
     if profile_ids.is_empty() {
         bail!("route must contain at least one platform profile");
@@ -87,13 +117,15 @@ where
             let frame = roundtrip(&current, CodecFormat::Png, 0, false)?;
             let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, input);
             current = frame.rgb.clone();
-            hops.push(RouteHopOutput {
+            let hop = RouteHopOutput {
                 hop_index: idx + 1,
                 profile_id: profile.id.clone(),
                 label: profile.label.clone(),
                 frame,
                 report,
-            });
+            };
+            on_hop(idx + 1, total, &hop);
+            hops.push(hop);
             continue;
         }
 
@@ -157,13 +189,15 @@ where
         let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, input);
         current = frame.rgb.clone();
 
-        hops.push(RouteHopOutput {
+        let hop = RouteHopOutput {
             hop_index: idx + 1,
             profile_id: profile.id.clone(),
             label: profile.label.clone(),
             frame,
             report,
-        });
+        };
+        on_hop(idx + 1, total, &hop);
+        hops.push(hop);
     }
 
     Ok(RouteRun { seed, hops })

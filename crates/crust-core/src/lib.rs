@@ -17,9 +17,10 @@ pub use codec::{
 };
 pub use color::{apply_matrix_mismatch, MatrixMismatch};
 pub use export::{export_lifecycle_bundle, export_route_bundle, ExportSummary};
-pub use fry::{run_fry, FryLevel, FryResult};
+pub use fry::{run_fry, run_fry_with_preview, FryLevel, FryPassOutput, FryResult};
 pub use lifecycle::{
-    run_lifecycle, run_lifecycle_with_progress, LifecycleRun, StageOutput, Surface,
+    run_lifecycle, run_lifecycle_with_preview, run_lifecycle_with_progress, LifecycleRun,
+    StageOutput, Surface,
 };
 pub use profiles::{
     all_profiles, builtin_catalog, find_profile, PlatformCatalog, PlatformProfile, RoutePreset,
@@ -27,4 +28,6 @@ pub use profiles::{
 pub use resample::{
     apply_dpr_scale, apply_letterbox_aspect, resize_cap_long_edge, resize_exact, ResampleFilter,
 };
-pub use route::{run_route, run_route_with_progress, RouteHopOutput, RouteRun};
+pub use route::{
+    run_route, run_route_with_preview, run_route_with_progress, RouteHopOutput, RouteRun,
+};

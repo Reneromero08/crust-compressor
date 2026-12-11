@@ -259,8 +259,12 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                 }
                 if p.busy {
                     ui.spinner();
+                    if ui.button("Cancel").clicked() {
+                        action = SidebarAction::Cancel;
+                    }
                 }
             });
+            draw_progress_bar(ui, p.busy, p.progress);
         }
     }
 
@@ -294,13 +298,16 @@ fn draw_seed_control(ui: &mut Ui, seed: &mut u64) {
 
 pub fn draw_right_telemetry(
     ui: &mut Ui,
-    original: Option<&ForensicReport>,
+    baseline: Option<&ForensicReport>,
+    baseline_label: &str,
     current: Option<&ForensicReport>,
+    ssim_label: &str,
+    cumulative_ssim2: Option<f64>,
 ) {
     ui.heading("Forensic Telemetry");
     ui.separator();
 
-    let Some(orig) = original else {
+    let Some(orig) = baseline else {
         ui.label(RichText::new("Load an image to inspect live metrics.").weak());
         return;
     };
@@ -312,7 +319,7 @@ pub fn draw_right_telemetry(
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
             ui.label(RichText::new("Metric").strong());
-            ui.label(RichText::new("Original").strong());
+            ui.label(RichText::new(baseline_label).strong());
             ui.label(RichText::new("Current").strong());
             ui.end_row();
 
@@ -380,7 +387,7 @@ pub fn draw_right_telemetry(
             );
             ui.end_row();
 
-            ui.label("SSIMULACRA2");
+            ui.label(ssim_label);
             ui.label("100.0");
             let ssim_text = cur
                 .ssimulacra2
@@ -393,6 +400,20 @@ pub fn draw_right_telemetry(
             };
             ui.label(RichText::new(ssim_text).color(ssim_color));
             ui.end_row();
+
+            if let Some(cum) = cumulative_ssim2 {
+                ui.label("SSIM2 (vs Base)");
+                ui.label("—");
+                let color = if cum < 40.0 {
+                    Color32::from_rgb(255, 115, 115)
+                } else if cum < 70.0 {
+                    Color32::from_rgb(255, 195, 90)
+                } else {
+                    ui.visuals().text_color()
+                };
+                ui.label(RichText::new(format!("{:.1}", cum)).color(color));
+                ui.end_row();
+            }
         });
 
     ui.add_space(10.0);

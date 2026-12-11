@@ -32,6 +32,8 @@ Unlike filter apps that fake compression artifacts with overlays, every stage in
 
 ### Native Desktop Studio (`crust-app`)
 - Dark-mode `eframe`/`egui` interface with non-blocking background worker thread, live stage progress bar, and **Cancel** button
+- **Live previews** after every lifecycle stage, route hop and fry pass, coalesced so the UI paints the newest frame
+- **Non-destructive chain:** append Lifecycle/Route/Fry operations to the same image, with **Undo/Redo** (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`), a chain breadcrumb, and **Compare Previous / Original**
 - Drag-and-drop file loading, **Paste** (`Ctrl/Cmd+V`), **Copy Final** (`Ctrl/Cmd+C`), and **Clear** controls
 - Interactive **Split Compare** wipe, **Pixel Peep** (nearest-neighbor zoom), pan/zoom canvas, and toggleable **8×8 DCT Grid** overlay
 - **Lifecycle** & **Route Hop** scrubbers with `←` / `→` keyboard stepping

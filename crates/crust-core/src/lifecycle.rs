@@ -70,7 +70,7 @@ impl LifecycleRun {
 /// Every stage performs a real JPEG encode -> decode round-trip.
 pub fn run_lifecycle(input: &RgbImage, surface: Surface, seed: u64) -> Result<LifecycleRun> {
     let cancel = AtomicBool::new(false);
-    run_lifecycle_with_progress(input, surface, seed, &cancel, |_, _, _| {})
+    run_lifecycle_with_preview(input, surface, seed, &cancel, |_, _, _| {}, |_, _, _| {})
 }
 
 /// Run the 2006-2024 internet lifecycle simulator with cooperative cancellation and per-stage progress.
@@ -83,6 +83,29 @@ pub fn run_lifecycle_with_progress<F>(
 ) -> Result<LifecycleRun>
 where
     F: FnMut(usize, usize, &str),
+{
+    run_lifecycle_with_preview(
+        input,
+        surface,
+        seed,
+        cancel,
+        |idx, total, label| on_progress(idx, total, label),
+        |_, _, _| {},
+    )
+}
+
+/// Run the lifecycle simulator, emitting each completed `StageOutput` immediately for live preview.
+pub fn run_lifecycle_with_preview<P, S>(
+    input: &RgbImage,
+    surface: Surface,
+    seed: u64,
+    cancel: &AtomicBool,
+    mut on_progress: P,
+    mut on_stage: S,
+) -> Result<LifecycleRun>
+where
+    P: FnMut(usize, usize, &str),
+    S: FnMut(usize, usize, &StageOutput),
 {
     let total = surface.stage_count();
     let mut rng = StdRng::seed_from_u64(seed);
@@ -109,7 +132,7 @@ where
         let frame = roundtrip_jpeg(&jittered, j.effective_quality, j.effective_progressive)?;
         let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, input);
         let next_rgb = frame.rgb.clone();
-        stages.push(StageOutput {
+        let stage = StageOutput {
             index: idx,
             date: date.to_string(),
             platform: platform.to_string(),
@@ -119,7 +142,9 @@ where
             progressive: frame.progressive,
             frame,
             report,
-        });
+        };
+        on_stage(idx, total, &stage);
+        stages.push(stage);
         Ok(next_rgb)
     };
 

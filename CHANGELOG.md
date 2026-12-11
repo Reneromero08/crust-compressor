@@ -2,6 +2,35 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [Unreleased] — v1.6.0-rc1
+
+### Added
+- **Live previews:** lifecycle, route and fry runs now emit each completed stage/hop/pass
+  through a per-job preview slot, so the viewer updates as compression happens instead of
+  waiting for the whole run.
+- **Non-destructive operation stack:** fry → route → fry chains append to an `OpStack`
+  with cursor-based Undo/Redo (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y`),
+  redo-tail truncation, and a chain breadcrumb.
+- **Compare Previous / Original:** the split compare can use the previous stack step as
+  the baseline, with matching telemetry labels and an optional cumulative SSIMULACRA2
+  row.
+- **Per-job cancellation:** each run owns its `Arc<AtomicBool>` and job ID; Cancel reverts
+  the transient preview and stale frames from canceled jobs are ignored.
+- **AVIF-safe history:** stack entries store encoded bytes and decode through
+  `crust_core::decode_image_bytes`, covering JPEG, PNG, WebP and AVIF.
+- **Tests:** preview emission counts, mid-run fry cancellation, preview coalescing,
+  stale-job rejection, undo/redo truncation, and AVIF chain undo/redo.
+
+### Changed
+- `run_lifecycle_with_preview`, `run_route_with_preview` and `run_fry_with_preview` join
+  the existing progress wrappers; the old functions remain for CLI and tests.
+- Fry now supports cancellation and per-pass output; the worker no longer uses a shared
+  cancel flag.
+- Export Bundle uses the active operation's input report; Save Final writes the current
+  stack step.
+
+---
+
 ## [1.5.0] - 2026-12-10
 
 ### Added

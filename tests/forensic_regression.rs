@@ -1,8 +1,8 @@
 use crust_core::{
     analyze_image, compute_ssimulacra2, decode_image_bytes, export_route_bundle, resize_exact,
-    roundtrip_avif, roundtrip_jpeg, roundtrip_webp, run_fry, run_lifecycle,
-    run_lifecycle_with_progress, run_route, run_route_with_progress, CodecFormat, FryLevel,
-    ResampleFilter, Surface,
+    roundtrip_avif, roundtrip_jpeg, roundtrip_webp, run_fry, run_fry_with_preview, run_lifecycle,
+    run_lifecycle_with_preview, run_lifecycle_with_progress, run_route, run_route_with_preview,
+    run_route_with_progress, CodecFormat, FryLevel, ResampleFilter, Surface,
 };
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Cursor;
@@ -460,4 +460,111 @@ fn fry_presets_produce_real_jpeg_outputs() {
         assert!(res.report.q_luma.is_some());
         assert!(res.report.ssimulacra2.is_some());
     }
+}
+
+#[test]
+fn preview_callbacks_emit_every_stage_hop_and_fry_pass() {
+    let src = build_synthetic_test_image();
+    let small = resize_exact(&src, 320, 320, ResampleFilter::Lanczos).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let mut natural_emits = 0usize;
+    let natural = run_lifecycle_with_preview(
+        &small,
+        Surface::Natural,
+        42,
+        &cancel,
+        |_, _, _| {},
+        |idx, total, stage| {
+            natural_emits += 1;
+            assert_eq!(idx, natural_emits);
+            assert_eq!(total, 16);
+            assert!(!stage.frame.bytes.is_empty());
+        },
+    )
+    .unwrap();
+    assert_eq!(natural_emits, natural.stages.len());
+    assert_eq!(natural_emits, 16);
+
+    let mut medium_emits = 0usize;
+    let medium = run_lifecycle_with_preview(
+        &small,
+        Surface::Medium,
+        42,
+        &cancel,
+        |_, _, _| {},
+        |idx, total, _| {
+            medium_emits += 1;
+            assert_eq!(idx, medium_emits);
+            assert_eq!(total, 13);
+        },
+    )
+    .unwrap();
+    assert_eq!(medium_emits, medium.stages.len());
+    assert_eq!(medium_emits, 13);
+
+    let mut hop_emits = 0usize;
+    let route = run_route_with_preview(
+        &small,
+        &["whatsapp_standard", "airdrop_passthrough", "discord_proxy"],
+        42,
+        &cancel,
+        |_, _, _| {},
+        |idx, total, hop| {
+            hop_emits += 1;
+            assert_eq!(idx, hop_emits);
+            assert_eq!(total, 3);
+            assert!(!hop.frame.bytes.is_empty());
+        },
+    )
+    .unwrap();
+    assert_eq!(hop_emits, route.hops.len());
+    assert_eq!(hop_emits, 3);
+
+    for (level, expected) in [
+        (FryLevel::Classic, 4usize),
+        (FryLevel::DeepFried, 5),
+        (FryLevel::LowRes, 4),
+    ] {
+        let mut passes = 0usize;
+        let _ = run_fry_with_preview(
+            &small,
+            level,
+            42,
+            &cancel,
+            |_, _, _| {},
+            |idx, total, pass| {
+                passes += 1;
+                assert_eq!(idx, passes);
+                assert_eq!(total, expected);
+                assert!(!pass.frame.bytes.is_empty());
+            },
+        )
+        .unwrap();
+        assert_eq!(passes, expected);
+    }
+}
+
+#[test]
+fn preview_cancel_stops_mid_fry_run() {
+    let src = build_synthetic_test_image();
+    let small = resize_exact(&src, 320, 320, ResampleFilter::Lanczos).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut seen = 0usize;
+
+    let res = run_fry_with_preview(
+        &small,
+        FryLevel::DeepFried,
+        7,
+        &cancel,
+        |_, _, _| {},
+        |idx, _, _| {
+            seen += 1;
+            if idx == 2 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+    );
+    assert!(res.is_err());
+    assert_eq!(seen, 2);
 }

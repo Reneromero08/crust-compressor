@@ -1,22 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod canvas;
+mod history;
 mod panels;
 mod worker;
 
 use canvas::CanvasState;
 use crust_core::{
-    analyze_image, composite_rgba_pixel, decode_image_bytes, roundtrip_png, EncodedFrame,
-    ForensicReport, FryLevel, LifecycleRun, RoutePreset, RouteRun, Surface,
+    analyze_image, composite_rgba_pixel, compute_ssimulacra2, decode_image_bytes, roundtrip_png,
+    EncodedFrame, ForensicReport, FryLevel, LifecycleRun, RoutePreset, RouteRun, Surface,
 };
 use eframe::egui;
+use history::{CompactFrame, CompareTarget, HistoryOp, OpKind, OpStack};
 use image::RgbImage;
 use panels::{draw_left_sidebar, draw_right_telemetry, AppMode, SidebarAction, SidebarParams};
 use std::borrow::Cow;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
-use worker::{WorkerHandle, WorkerRequest, WorkerResponse};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use worker::{accept_preview, PreviewSlot, WorkerHandle, WorkerRequest, WorkerResponse};
 
 fn rgb_to_texture(
     ctx: &egui::Context,
@@ -105,6 +108,16 @@ struct CrustApp {
     original_report: Option<ForensicReport>,
     original_tex: Option<egui::TextureHandle>,
 
+    history: OpStack,
+    compare_target: CompareTarget,
+    compare_tex: Option<egui::TextureHandle>,
+    compare_report: Option<ForensicReport>,
+    last_compare_target: CompareTarget,
+    next_job_id: u64,
+    active_job_id: Option<u64>,
+    active_cancel: Option<Arc<AtomicBool>>,
+    active_preview: Option<PreviewSlot>,
+
     lifecycle_run: Option<LifecycleRun>,
     scrub_stage: usize,
 
@@ -142,6 +155,15 @@ impl CrustApp {
             original_img: None,
             original_report: None,
             original_tex: None,
+            history: OpStack::default(),
+            compare_target: CompareTarget::Previous,
+            compare_tex: None,
+            compare_report: None,
+            last_compare_target: CompareTarget::Previous,
+            next_job_id: 1,
+            active_job_id: None,
+            active_cancel: None,
+            active_preview: None,
             lifecycle_run: None,
             scrub_stage: 0,
             route_run: None,
@@ -158,6 +180,103 @@ impl CrustApp {
         }
     }
 
+    fn active_input_rgb(&self) -> Option<RgbImage> {
+        if let Some(op) = self.history.current() {
+            op.output.decode_rgb().ok()
+        } else {
+            self.original_img.clone()
+        }
+    }
+
+    fn begin_job(&mut self) -> (u64, Arc<AtomicBool>, PreviewSlot) {
+        let job_id = self.next_job_id;
+        self.next_job_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let preview_slot: PreviewSlot = Arc::new(Mutex::new(None));
+        self.active_job_id = Some(job_id);
+        self.active_cancel = Some(Arc::clone(&cancel));
+        self.active_preview = Some(Arc::clone(&preview_slot));
+        self.busy = true;
+        (job_id, cancel, preview_slot)
+    }
+
+    fn cancel_active_job(&mut self, ctx: &egui::Context) {
+        if let Some(cancel) = &self.active_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.active_cancel = None;
+        self.active_job_id = None;
+        self.active_preview = None;
+        self.busy = false;
+        self.progress = None;
+        self.status_message = "Cancelled — reverted to previous step".to_string();
+        self.sync_view_to_cursor(ctx);
+    }
+
+    fn sync_view_to_cursor(&mut self, ctx: &egui::Context) {
+        if let Some(op) = self.history.current() {
+            if let Ok(rgb) = op.output.decode_rgb() {
+                self.current_frame = Some(EncodedFrame {
+                    rgb: rgb.clone(),
+                    bytes: op.output.bytes.clone(),
+                    format: op.output.format,
+                    quality: op.output.quality,
+                    progressive: op.output.progressive,
+                });
+                self.current_report = Some(op.report.clone());
+                self.processed_tex = Some(rgb_to_texture(
+                    ctx,
+                    "processed",
+                    &rgb,
+                    self.canvas.pixel_peep,
+                ));
+            }
+        } else {
+            self.current_frame = None;
+            self.current_report = self.original_report.clone();
+            self.processed_tex = None;
+        }
+
+        let use_previous = matches!(self.compare_target, CompareTarget::Previous)
+            && self.history.previous().is_some();
+        if use_previous {
+            if let Some(prev) = self.history.previous() {
+                if let Ok(rgb) = prev.output.decode_rgb() {
+                    self.compare_tex =
+                        Some(rgb_to_texture(ctx, "compare", &rgb, self.canvas.pixel_peep));
+                    self.compare_report = Some(prev.report.clone());
+                    return;
+                }
+            }
+        }
+        self.compare_tex = self.original_tex.clone();
+        self.compare_report = self.original_report.clone();
+    }
+
+    fn undo_history(&mut self, ctx: &egui::Context) {
+        if self.busy || !self.history.undo() {
+            return;
+        }
+        self.lifecycle_run = None;
+        self.route_run = None;
+        self.scrub_stage = 0;
+        self.route_scrub_hop = 0;
+        self.sync_view_to_cursor(ctx);
+        self.status_message = "Undo".to_string();
+    }
+
+    fn redo_history(&mut self, ctx: &egui::Context) {
+        if self.busy || !self.history.redo() {
+            return;
+        }
+        self.lifecycle_run = None;
+        self.route_run = None;
+        self.scrub_stage = 0;
+        self.route_scrub_hop = 0;
+        self.sync_view_to_cursor(ctx);
+        self.status_message = "Redo".to_string();
+    }
+
     fn set_loaded_image(
         &mut self,
         ctx: &egui::Context,
@@ -167,9 +286,20 @@ impl CrustApp {
     ) {
         let report = analyze_image(&bytes, &img);
         let tex = rgb_to_texture(ctx, "original", &img, self.canvas.pixel_peep);
+        if let Some(cancel) = &self.active_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.original_img = Some(img);
         self.original_report = Some(report);
         self.original_tex = Some(tex);
+        self.history.clear();
+        self.compare_tex = None;
+        self.compare_report = None;
+        self.active_job_id = None;
+        self.active_cancel = None;
+        self.active_preview = None;
+        self.busy = false;
+        self.progress = None;
         self.lifecycle_run = None;
         self.scrub_stage = 0;
         self.route_run = None;
@@ -183,9 +313,18 @@ impl CrustApp {
     }
 
     fn clear_image(&mut self, ctx: &egui::Context) {
+        if let Some(cancel) = &self.active_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.original_img = None;
         self.original_report = None;
         self.original_tex = None;
+        self.history.clear();
+        self.compare_tex = None;
+        self.compare_report = None;
+        self.active_job_id = None;
+        self.active_cancel = None;
+        self.active_preview = None;
         self.lifecycle_run = None;
         self.scrub_stage = 0;
         self.route_run = None;
@@ -194,6 +333,7 @@ impl CrustApp {
         self.current_report = None;
         self.processed_tex = None;
         self.canvas.reset_view();
+        self.busy = false;
         self.progress = None;
         self.status_message = "Image cleared".to_string();
         ctx.request_repaint();
@@ -294,14 +434,7 @@ impl CrustApp {
                 self.canvas.pixel_peep,
             ));
         }
-        if let Some(frame) = &self.current_frame {
-            self.processed_tex = Some(rgb_to_texture(
-                ctx,
-                "processed",
-                &frame.rgb,
-                self.canvas.pixel_peep,
-            ));
-        }
+        self.sync_view_to_cursor(ctx);
     }
 
     fn apply_lifecycle_scrub(&mut self, ctx: &egui::Context) {
@@ -351,20 +484,31 @@ impl CrustApp {
             return;
         }
 
-        let (paste_pressed, copy_pressed, left_pressed, right_pressed) = ctx.input(|i| {
-            (
-                i.modifiers.command && i.key_pressed(egui::Key::V),
-                i.modifiers.command && i.key_pressed(egui::Key::C),
-                i.key_pressed(egui::Key::ArrowLeft),
-                i.key_pressed(egui::Key::ArrowRight),
-            )
-        });
+        let (paste_pressed, copy_pressed, undo_pressed, redo_pressed, left_pressed, right_pressed) =
+            ctx.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(egui::Key::V),
+                    i.modifiers.command && i.key_pressed(egui::Key::C),
+                    i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                    i.modifiers.command
+                        && ((i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                            || i.key_pressed(egui::Key::Y)),
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                )
+            });
 
         if paste_pressed {
             self.load_image_from_clipboard(ctx);
         }
         if copy_pressed && self.current_frame.is_some() && !self.busy {
             self.copy_final_to_clipboard();
+        }
+        if undo_pressed && !self.busy {
+            self.undo_history(ctx);
+        }
+        if redo_pressed && !self.busy {
+            self.redo_history(ctx);
         }
 
         match self.mode {
@@ -400,88 +544,143 @@ impl CrustApp {
         while let Ok(msg) = self.worker.rx.try_recv() {
             match msg {
                 WorkerResponse::Progress {
+                    job_id,
                     current,
                     total,
                     label,
                 } => {
-                    self.progress = Some((current, total, label));
-                    continue;
+                    if self.active_job_id == Some(job_id) {
+                        self.progress = Some((current, total, label));
+                    }
                 }
-                WorkerResponse::Lifecycle(Ok(run)) => {
+                WorkerResponse::Lifecycle { job_id, result } => {
+                    if self.active_job_id != Some(job_id) {
+                        continue;
+                    }
                     self.busy = false;
                     self.progress = None;
-                    self.scrub_stage = run.stages.len();
-                    let final_stage = run.final_stage();
-                    self.current_frame = Some(final_stage.frame.clone());
-                    self.current_report = Some(final_stage.report.clone());
-                    self.processed_tex = Some(rgb_to_texture(
-                        ctx,
-                        "processed",
-                        &final_stage.frame.rgb,
-                        self.canvas.pixel_peep,
-                    ));
-                    self.status_message = format!(
-                        "Lifecycle complete ({} stages, seed {})",
-                        run.stages.len(),
-                        run.seed
-                    );
-                    self.lifecycle_run = Some(run);
+                    self.active_job_id = None;
+                    self.active_cancel = None;
+                    self.active_preview = None;
+                    match result {
+                        Ok(run) => {
+                            let final_stage = run.final_stage();
+                            let cumulative = self
+                                .original_img
+                                .as_ref()
+                                .and_then(|orig| compute_ssimulacra2(orig, &final_stage.frame.rgb));
+                            self.history.push(HistoryOp {
+                                label: format!("Lifecycle ({})", run.surface.as_str()),
+                                kind: OpKind::Lifecycle {
+                                    surface: run.surface,
+                                    seed: run.seed,
+                                },
+                                output: CompactFrame::from_encoded(&final_stage.frame),
+                                report: final_stage.report.clone(),
+                                cumulative_ssim2: cumulative,
+                            });
+                            self.scrub_stage = run.stages.len();
+                            self.lifecycle_run = Some(run);
+                            self.route_run = None;
+                            self.status_message =
+                                format!("Lifecycle complete ({} stages)", self.scrub_stage);
+                            self.sync_view_to_cursor(ctx);
+                        }
+                        Err(e) => {
+                            self.status_message = if e.contains("cancelled") {
+                                "Lifecycle cancelled — reverted to previous step".to_string()
+                            } else {
+                                format!("Lifecycle error: {}", e)
+                            };
+                            self.sync_view_to_cursor(ctx);
+                        }
+                    }
                 }
-                WorkerResponse::Lifecycle(Err(e)) => {
+                WorkerResponse::Route { job_id, result } => {
+                    if self.active_job_id != Some(job_id) {
+                        continue;
+                    }
                     self.busy = false;
                     self.progress = None;
-                    self.status_message = if e == "cancelled" {
-                        "Lifecycle cancelled".to_string()
-                    } else {
-                        format!("Lifecycle error: {}", e)
-                    };
+                    self.active_job_id = None;
+                    self.active_cancel = None;
+                    self.active_preview = None;
+                    match result {
+                        Ok(run) => {
+                            let final_hop = run.final_hop();
+                            let cumulative = self
+                                .original_img
+                                .as_ref()
+                                .and_then(|orig| compute_ssimulacra2(orig, &final_hop.frame.rgb));
+                            self.history.push(HistoryOp {
+                                label: format!("Route ({} hops)", run.hops.len()),
+                                kind: OpKind::Route {
+                                    profiles: self.route_hops.clone(),
+                                    seed: run.seed,
+                                },
+                                output: CompactFrame::from_encoded(&final_hop.frame),
+                                report: final_hop.report.clone(),
+                                cumulative_ssim2: cumulative,
+                            });
+                            self.route_scrub_hop = run.hops.len();
+                            self.route_run = Some(run);
+                            self.lifecycle_run = None;
+                            self.status_message =
+                                format!("Route complete ({} hops)", self.route_scrub_hop);
+                            self.sync_view_to_cursor(ctx);
+                        }
+                        Err(e) => {
+                            self.status_message = if e.contains("cancelled") {
+                                "Route cancelled — reverted to previous step".to_string()
+                            } else {
+                                format!("Route error: {}", e)
+                            };
+                            self.sync_view_to_cursor(ctx);
+                        }
+                    }
                 }
-                WorkerResponse::Route(Ok(run)) => {
+                WorkerResponse::Fry { job_id, result } => {
+                    if self.active_job_id != Some(job_id) {
+                        continue;
+                    }
                     self.busy = false;
                     self.progress = None;
-                    self.route_scrub_hop = run.hops.len();
-                    let final_hop = run.final_hop();
-                    self.current_frame = Some(final_hop.frame.clone());
-                    self.current_report = Some(final_hop.report.clone());
-                    self.processed_tex = Some(rgb_to_texture(
-                        ctx,
-                        "processed",
-                        &final_hop.frame.rgb,
-                        self.canvas.pixel_peep,
-                    ));
-                    self.status_message = format!(
-                        "Route complete ({} hops, seed {})",
-                        run.hops.len(),
-                        run.seed
-                    );
-                    self.route_run = Some(run);
-                }
-                WorkerResponse::Route(Err(e)) => {
-                    self.busy = false;
-                    self.progress = None;
-                    self.status_message = if e == "cancelled" {
-                        "Route cancelled".to_string()
-                    } else {
-                        format!("Route error: {}", e)
-                    };
-                }
-                WorkerResponse::Fry(Ok(res)) => {
-                    self.busy = false;
-                    self.progress = None;
-                    self.current_frame = Some(res.frame.clone());
-                    self.current_report = Some(res.report.clone());
-                    self.processed_tex = Some(rgb_to_texture(
-                        ctx,
-                        "processed",
-                        &res.frame.rgb,
-                        self.canvas.pixel_peep,
-                    ));
-                    self.status_message = format!("Deep-fry ({}) complete", res.level.as_str());
-                }
-                WorkerResponse::Fry(Err(e)) => {
-                    self.busy = false;
-                    self.progress = None;
-                    self.status_message = format!("Deep-fry error: {}", e);
+                    self.active_job_id = None;
+                    self.active_cancel = None;
+                    self.active_preview = None;
+                    match result {
+                        Ok(res) => {
+                            let cumulative = self
+                                .original_img
+                                .as_ref()
+                                .and_then(|orig| compute_ssimulacra2(orig, &res.frame.rgb));
+                            self.history.push(HistoryOp {
+                                label: format!("Fry ({})", res.level.as_str()),
+                                kind: OpKind::Fry {
+                                    level: res.level,
+                                    seed: self.seed,
+                                },
+                                output: CompactFrame::from_encoded(&res.frame),
+                                report: res.report.clone(),
+                                cumulative_ssim2: cumulative,
+                            });
+                            self.lifecycle_run = None;
+                            self.route_run = None;
+                            self.scrub_stage = 0;
+                            self.route_scrub_hop = 0;
+                            self.status_message =
+                                format!("Deep-fry ({}) complete", res.level.as_str());
+                            self.sync_view_to_cursor(ctx);
+                        }
+                        Err(e) => {
+                            self.status_message = if e.contains("cancelled") {
+                                "Deep-fry cancelled — reverted to previous step".to_string()
+                            } else {
+                                format!("Deep-fry error: {}", e)
+                            };
+                            self.sync_view_to_cursor(ctx);
+                        }
+                    }
                 }
                 WorkerResponse::Export(Ok(summary)) => {
                     self.busy = false;
@@ -494,6 +693,19 @@ impl CrustApp {
                     self.progress = None;
                     self.status_message = format!("Export error: {}", e);
                 }
+            }
+        }
+
+        if let Some(slot) = self.active_preview.clone() {
+            if let Some(preview) = accept_preview(self.active_job_id, &slot) {
+                self.progress = Some((preview.current, preview.total, preview.label));
+                self.processed_tex = Some(rgb_to_texture(
+                    ctx,
+                    "processed",
+                    preview.rgb.as_ref(),
+                    self.canvas.pixel_peep,
+                ));
+                self.current_report = Some(preview.report);
             }
         }
     }
@@ -537,6 +749,37 @@ impl eframe::App for CrustApp {
                 {
                     self.load_image_from_clipboard(ctx);
                 }
+
+                ui.separator();
+                let can_undo = !self.busy && self.history.can_undo();
+                if ui
+                    .add_enabled(can_undo, egui::Button::new("Undo"))
+                    .on_hover_text("Undo last operation (Ctrl/Cmd+Z)")
+                    .clicked()
+                {
+                    self.undo_history(ctx);
+                }
+                let can_redo = !self.busy && self.history.can_redo();
+                if ui
+                    .add_enabled(can_redo, egui::Button::new("Redo"))
+                    .on_hover_text("Redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y)")
+                    .clicked()
+                {
+                    self.redo_history(ctx);
+                }
+
+                ui.separator();
+                ui.label("Compare:");
+                ui.selectable_value(
+                    &mut self.compare_target,
+                    CompareTarget::Previous,
+                    "Previous",
+                );
+                ui.selectable_value(
+                    &mut self.compare_target,
+                    CompareTarget::Original,
+                    "Original",
+                );
 
                 let can_save = self.current_frame.is_some() && !self.busy;
                 if ui
@@ -583,9 +826,13 @@ impl eframe::App for CrustApp {
                     .add_enabled(can_export, egui::Button::new("Export Bundle…"))
                     .clicked()
                 {
-                    if let Some(src_report) = self.original_report.clone() {
+                    let source_report = self
+                        .history
+                        .previous()
+                        .map(|op| op.report.clone())
+                        .or_else(|| self.original_report.clone());
+                    if let Some(src_report) = source_report {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            self.worker.reset_cancel();
                             self.busy = true;
                             self.progress = None;
                             self.status_message = "Exporting bundle…".to_string();
@@ -634,7 +881,33 @@ impl eframe::App for CrustApp {
                     ui.label(egui::RichText::new(&self.status_message).small().weak());
                 });
             });
+            if self.original_img.is_some() {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Chain:").small().strong());
+                    ui.label(egui::RichText::new("Base").small());
+                    for op in self.history.applied() {
+                        ui.label(egui::RichText::new("→").small().weak());
+                        ui.label(egui::RichText::new(&op.label).small());
+                    }
+                    if self.history.can_redo() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "(+{} redoable)",
+                                self.history.len() - self.history.cursor()
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                });
+            }
         });
+
+        if self.compare_target != self.last_compare_target {
+            self.last_compare_target = self.compare_target;
+            self.sync_view_to_cursor(ctx);
+        }
 
         if self.canvas.pixel_peep != self.last_pixel_peep {
             self.last_pixel_peep = self.canvas.pixel_peep;
@@ -669,12 +942,14 @@ impl eframe::App for CrustApp {
 
         match sidebar_action {
             SidebarAction::RunLifecycle => {
-                if let Some(img) = self.original_img.clone() {
-                    self.worker.reset_cancel();
-                    self.busy = true;
+                if let Some(img) = self.active_input_rgb() {
+                    let (job_id, cancel, preview_slot) = self.begin_job();
                     self.progress = Some((0, self.surface.stage_count(), "Starting…".to_string()));
                     self.status_message = "Running 2006–2024 lifecycle…".to_string();
                     let _ = self.worker.tx.send(WorkerRequest::RunLifecycle {
+                        job_id,
+                        cancel,
+                        preview_slot,
                         image: img,
                         surface: self.surface,
                         seed: self.seed,
@@ -682,12 +957,15 @@ impl eframe::App for CrustApp {
                 }
             }
             SidebarAction::RunRoute => {
-                if let Some(img) = self.original_img.clone() {
-                    self.worker.reset_cancel();
-                    self.busy = true;
-                    self.progress = Some((0, self.route_hops.len(), "Starting…".to_string()));
+                if let Some(img) = self.active_input_rgb() {
+                    let (job_id, cancel, preview_slot) = self.begin_job();
+                    let total = self.route_hops.len();
+                    self.progress = Some((0, total, "Starting…".to_string()));
                     self.status_message = "Running custom platform route…".to_string();
                     let _ = self.worker.tx.send(WorkerRequest::RunRoute {
+                        job_id,
+                        cancel,
+                        preview_slot,
                         image: img,
                         profiles: self.route_hops.clone(),
                         seed: self.seed,
@@ -695,12 +973,15 @@ impl eframe::App for CrustApp {
                 }
             }
             SidebarAction::RunFry => {
-                if let Some(img) = self.original_img.clone() {
-                    self.worker.reset_cancel();
-                    self.busy = true;
-                    self.progress = None;
+                if let Some(img) = self.active_input_rgb() {
+                    let (job_id, cancel, preview_slot) = self.begin_job();
+                    let total = self.fry_level.pass_count();
+                    self.progress = Some((0, total, "Starting…".to_string()));
                     self.status_message = "Deep-frying image…".to_string();
                     let _ = self.worker.tx.send(WorkerRequest::RunFry {
+                        job_id,
+                        cancel,
+                        preview_slot,
                         image: img,
                         level: self.fry_level,
                         seed: self.seed,
@@ -708,8 +989,7 @@ impl eframe::App for CrustApp {
                 }
             }
             SidebarAction::Cancel => {
-                self.worker.cancel();
-                self.status_message = "Cancelling…".to_string();
+                self.cancel_active_job(ctx);
             }
             SidebarAction::LifecycleScrubChanged => {
                 self.apply_lifecycle_scrub(ctx);
@@ -765,6 +1045,33 @@ impl eframe::App for CrustApp {
             SidebarAction::None => {}
         }
 
+        let using_previous = matches!(self.compare_target, CompareTarget::Previous)
+            && self.history.previous().is_some();
+        let baseline_label = if using_previous {
+            "Previous"
+        } else {
+            "Original"
+        };
+        let baseline_report = if using_previous {
+            self.compare_report
+                .as_ref()
+                .or(self.original_report.as_ref())
+        } else {
+            self.original_report.as_ref()
+        };
+        let ssim_label = if self.history.cursor() > 1 {
+            "SSIM2 (vs Prev)"
+        } else {
+            "SSIM2 (vs Base)"
+        };
+        let cumulative_ssim2 = self.history.current().and_then(|op| op.cumulative_ssim2);
+        let left_tag = if using_previous {
+            "PREVIOUS"
+        } else {
+            "ORIGINAL"
+        };
+        let right_tag = if self.busy { "PREVIEW" } else { "PROCESSED" };
+
         // Right Sidebar (Forensic Telemetry)
         egui::SidePanel::right("right_telemetry")
             .exact_width(250.0)
@@ -772,15 +1079,23 @@ impl eframe::App for CrustApp {
             .show(ctx, |ui| {
                 draw_right_telemetry(
                     ui,
-                    self.original_report.as_ref(),
+                    baseline_report,
+                    baseline_label,
                     self.current_report.as_ref(),
+                    ssim_label,
+                    cumulative_ssim2,
                 );
             });
 
         // Central Canvas
         egui::CentralPanel::default().show(ctx, |ui| {
-            self.canvas
-                .draw(ui, self.original_tex.as_ref(), self.processed_tex.as_ref());
+            self.canvas.draw(
+                ui,
+                self.compare_tex.as_ref().or(self.original_tex.as_ref()),
+                self.processed_tex.as_ref(),
+                left_tag,
+                right_tag,
+            );
         });
 
         if self.confirm_clear {
