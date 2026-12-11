@@ -136,6 +136,177 @@ pub fn info_icon_toggle(ui: &mut Ui, active: bool) -> Response {
     resp
 }
 
+fn icon_button_frame(
+    ui: &mut Ui,
+    enabled: bool,
+    danger_hover: bool,
+) -> (egui::Rect, Response, Color32) {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), sense);
+    let hovered = enabled && resp.hovered();
+    let painter = ui.painter();
+    let fill = if hovered {
+        BG_CONTROL
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if hovered {
+        if danger_hover {
+            DANGER
+        } else {
+            LINE_STRONG
+        }
+    } else {
+        LINE
+    };
+    painter.rect_filled(rect, 0.0, fill);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let fg = if !enabled {
+        TEXT_OFF
+    } else if hovered {
+        if danger_hover {
+            DANGER
+        } else {
+            TEXT
+        }
+    } else {
+        TEXT_MID
+    };
+    (rect, resp, fg)
+}
+
+/// Crisp vector Undo icon button (curved counter-clockwise arrow).
+pub fn undo_icon_button(ui: &mut Ui, enabled: bool) -> Response {
+    let (rect, resp, fg) = icon_button_frame(ui, enabled, false);
+    let painter = ui.painter();
+    let c = rect.center();
+    let st = Stroke::new(1.35_f32, fg);
+    // Arrow head pointing left at top-left
+    painter.line_segment(
+        [
+            egui::pos2(c.x - 1.8, c.y - 4.8),
+            egui::pos2(c.x - 4.8, c.y - 2.0),
+        ],
+        st,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(c.x - 4.8, c.y - 2.0),
+            egui::pos2(c.x - 1.8, c.y + 0.8),
+        ],
+        st,
+    );
+    // Curved tail going right then curving down-left
+    let pts = vec![
+        egui::pos2(c.x - 4.4, c.y - 2.0),
+        egui::pos2(c.x + 1.8, c.y - 2.0),
+        egui::pos2(c.x + 4.2, c.y - 0.8),
+        egui::pos2(c.x + 4.6, c.y + 1.4),
+        egui::pos2(c.x + 3.6, c.y + 3.4),
+        egui::pos2(c.x + 1.4, c.y + 4.2),
+        egui::pos2(c.x - 1.8, c.y + 4.2),
+    ];
+    painter.add(egui::Shape::line(pts, st));
+    resp
+}
+
+/// Crisp vector Redo icon button (curved clockwise arrow).
+pub fn redo_icon_button(ui: &mut Ui, enabled: bool) -> Response {
+    let (rect, resp, fg) = icon_button_frame(ui, enabled, false);
+    let painter = ui.painter();
+    let c = rect.center();
+    let st = Stroke::new(1.35_f32, fg);
+    // Arrow head pointing right at top-right
+    painter.line_segment(
+        [
+            egui::pos2(c.x + 1.8, c.y - 4.8),
+            egui::pos2(c.x + 4.8, c.y - 2.0),
+        ],
+        st,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(c.x + 4.8, c.y - 2.0),
+            egui::pos2(c.x + 1.8, c.y + 0.8),
+        ],
+        st,
+    );
+    // Curved tail going left then curving down-right
+    let pts = vec![
+        egui::pos2(c.x + 4.4, c.y - 2.0),
+        egui::pos2(c.x - 1.8, c.y - 2.0),
+        egui::pos2(c.x - 4.2, c.y - 0.8),
+        egui::pos2(c.x - 4.6, c.y + 1.4),
+        egui::pos2(c.x - 3.6, c.y + 3.4),
+        egui::pos2(c.x - 1.4, c.y + 4.2),
+        egui::pos2(c.x + 1.8, c.y + 4.2),
+    ];
+    painter.add(egui::Shape::line(pts, st));
+    resp
+}
+
+/// Crisp vector Trash icon button for clearing the loaded image.
+pub fn trash_icon_button(ui: &mut Ui, enabled: bool) -> Response {
+    let (rect, resp, fg) = icon_button_frame(ui, enabled, true);
+    let painter = ui.painter();
+    let c = rect.center();
+    let st = Stroke::new(1.25_f32, fg);
+    // Lid bar
+    painter.line_segment(
+        [
+            egui::pos2(c.x - 5.0, c.y - 3.2),
+            egui::pos2(c.x + 5.0, c.y - 3.2),
+        ],
+        st,
+    );
+    // Top handle
+    painter.add(egui::Shape::line(
+        vec![
+            egui::pos2(c.x - 2.0, c.y - 3.2),
+            egui::pos2(c.x - 2.0, c.y - 5.2),
+            egui::pos2(c.x + 2.0, c.y - 5.2),
+            egui::pos2(c.x + 2.0, c.y - 3.2),
+        ],
+        st,
+    ));
+    // Bin body
+    painter.add(egui::Shape::line(
+        vec![
+            egui::pos2(c.x - 3.8, c.y - 3.2),
+            egui::pos2(c.x - 3.1, c.y + 5.0),
+            egui::pos2(c.x + 3.1, c.y + 5.0),
+            egui::pos2(c.x + 3.8, c.y - 3.2),
+        ],
+        st,
+    ));
+    // Inner ribs
+    let rib = Stroke::new(1.0_f32, fg);
+    painter.line_segment(
+        [
+            egui::pos2(c.x - 1.2, c.y - 1.0),
+            egui::pos2(c.x - 1.0, c.y + 3.2),
+        ],
+        rib,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(c.x + 1.2, c.y - 1.0),
+            egui::pos2(c.x + 1.0, c.y + 3.2),
+        ],
+        rib,
+    );
+    resp
+}
+
 /// Shows a rich Swiss explanation tooltip AND paints a subtle `(i)` badge on the widget
 /// when Hover-Hint Mode is enabled so users can immediately spot every hoverable control.
 pub fn with_hint(response: Response, hints_enabled: bool, title: &str, body: &str) -> Response {

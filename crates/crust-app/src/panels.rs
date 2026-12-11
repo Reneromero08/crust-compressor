@@ -1197,6 +1197,13 @@ fn elide(text: &str, max_chars: usize) -> String {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DqtInteraction {
+    pub changed: bool,
+    pub dragging: bool,
+    pub finished: bool,
+}
+
 /// Always-open 4-section Swiss Forensic Inspector.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_right_telemetry(
@@ -1210,16 +1217,16 @@ pub fn draw_right_telemetry(
     dqt_delta_mode: &mut bool,
     dqt_bias: &mut [f32; 64],
     hints_enabled: bool,
-) -> (Option<usize>, bool) {
+) -> (Option<usize>, DqtInteraction) {
     let Some(orig) = baseline else {
         ui.label(theme::dim(
             "Load an image or click Sample to inspect telemetry.",
         ));
-        return (None, false);
+        return (None, DqtInteraction::default());
     };
     let cur = current.unwrap_or(orig);
     let mut jumped_step: Option<usize> = None;
-    let mut dqt_changed = false;
+    let mut dqt_interaction = DqtInteraction::default();
 
     egui::ScrollArea::vertical()
         .id_salt("forensic_inspector_scroll")
@@ -1411,9 +1418,8 @@ pub fn draw_right_telemetry(
                 "Identified from file quantization tables and headers. To interactively alter quantization, click or drag cells on the 8×8 Luma DQT grid below.",
             );
             ui.add_space(6.0);
-            if draw_dqt_heatmap(ui, cur.q_luma, *dqt_delta_mode, dqt_bias, hints_enabled) {
-                dqt_changed = true;
-            }
+            dqt_interaction =
+                draw_dqt_heatmap(ui, cur.q_luma, *dqt_delta_mode, dqt_bias, hints_enabled);
 
             ui.add_space(12.0);
             divider(ui);
@@ -1472,7 +1478,7 @@ pub fn draw_right_telemetry(
                 "Detects stretched JPEG grids after rescaling (e.g. 12px period when an 8px grid is upscaled 1.5×).",
             );
         });
-    (jumped_step, dqt_changed)
+    (jumped_step, dqt_interaction)
 }
 
 fn draw_decay_sparkline(
@@ -1597,7 +1603,7 @@ fn draw_dqt_heatmap(
     delta_mode: bool,
     dqt_bias: &mut [f32; 64],
     hints_enabled: bool,
-) -> bool {
+) -> DqtInteraction {
     let q = q_luma.unwrap_or(82);
     let table = build_luma_dqt(q, dqt_bias);
     let sum: u32 = table.iter().map(|&v| v as u32).sum();
@@ -1607,7 +1613,7 @@ fn draw_dqt_heatmap(
     let grid_side = 112.0_f32;
     let cell = grid_side / 8.0;
     let mut hovered_cell: Option<(usize, usize, u16, i32)> = None;
-    let mut changed = false;
+    let mut out = DqtInteraction::default();
 
     ui.horizontal(|ui| {
         let (rect, resp) =
@@ -1617,26 +1623,44 @@ fn draw_dqt_heatmap(
 
         let shift_held = ui.input(|i| i.modifiers.shift);
         let right_down = ui.input(|i| i.pointer.secondary_down());
+        out.dragging = resp.dragged();
+        if resp.drag_stopped() {
+            out.finished = true;
+        }
         if resp.clicked() || resp.dragged() || resp.secondary_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if rect.contains(pos) {
-                    let col = (((pos.x - rect.left()) / cell).floor() as i32).clamp(0, 7) as usize;
-                    let row = (((pos.y - rect.top()) / cell).floor() as i32).clamp(0, 7) as usize;
-                    let idx = row * 8 + col;
-                    let next = if shift_held || right_down || resp.secondary_clicked() {
-                        0.0
-                    } else if resp.dragged() {
-                        (dqt_bias[idx] + 0.18).min(1.0)
-                    } else {
-                        if dqt_bias[idx] >= 0.95 {
-                            0.0
-                        } else {
-                            (dqt_bias[idx] + 0.45).min(1.0)
+                    let col = (((pos.x - rect.left()) / cell).floor() as i32).clamp(0, 7);
+                    let row = (((pos.y - rect.top()) / cell).floor() as i32).clamp(0, 7);
+                    let erase = shift_held || right_down || resp.secondary_clicked();
+                    // Soft 3x3 brush so a single stroke crushes a visible frequency band
+                    for dr in -1i32..=1 {
+                        for dc in -1i32..=1 {
+                            let nr = row + dr;
+                            let nc = col + dc;
+                            if !(0..8).contains(&nr) || !(0..8).contains(&nc) {
+                                continue;
+                            }
+                            let idx = (nr as usize) * 8 + (nc as usize);
+                            let dist = dr.abs() + dc.abs();
+                            let weight = match dist {
+                                0 => 1.0_f32,
+                                1 => 0.65_f32,
+                                _ => 0.35_f32,
+                            };
+                            let next = if erase {
+                                (dqt_bias[idx] - weight).max(0.0)
+                            } else {
+                                (dqt_bias[idx] + weight).min(1.0)
+                            };
+                            if (next - dqt_bias[idx]).abs() > 0.001 {
+                                dqt_bias[idx] = next;
+                                out.changed = true;
+                            }
                         }
-                    };
-                    if (next - dqt_bias[idx]).abs() > 0.001 {
-                        dqt_bias[idx] = next;
-                        changed = true;
+                    }
+                    if resp.clicked() || resp.secondary_clicked() {
+                        out.finished = true;
                     }
                 }
             }
@@ -1763,21 +1787,56 @@ fn draw_dqt_heatmap(
                     .color(TEXT_OFF),
                 );
             }
-            if has_custom {
-                ui.add_space(4.0);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
                 if ui
-                    .add_sized([54.0, 20.0], egui::Button::new("Reset"))
+                    .add_sized([48.0, 20.0], egui::Button::new("Blocky"))
+                    .on_hover_text("Crush low-frequency DCT cells (heavy 8×8 blocks)")
+                    .clicked()
+                {
+                    *dqt_bias = [0.0; 64];
+                    for r in 0..4 {
+                        for c in 0..4 {
+                            dqt_bias[r * 8 + c] = 1.0;
+                        }
+                    }
+                    out.changed = true;
+                    out.finished = true;
+                }
+                if ui
+                    .add_sized([40.0, 20.0], egui::Button::new("Blur"))
+                    .on_hover_text("Crush high-frequency DCT cells (ringing & detail loss)")
+                    .clicked()
+                {
+                    *dqt_bias = [0.0; 64];
+                    for r in 0..8 {
+                        for c in 0..8 {
+                            if r + c >= 3 {
+                                dqt_bias[r * 8 + c] = 1.0;
+                            }
+                        }
+                    }
+                    out.changed = true;
+                    out.finished = true;
+                }
+            });
+            if has_custom {
+                ui.add_space(3.0);
+                if ui
+                    .add_sized([91.0, 20.0], egui::Button::new("Reset DQT"))
                     .on_hover_text("Reset custom DQT frequency bias")
                     .clicked()
                 {
                     *dqt_bias = [0.0; 64];
-                    changed = true;
+                    out.changed = true;
+                    out.finished = true;
                 }
             }
         });
     });
 
-    changed
+    out
 }
 
 fn kv_row(ui: &mut Ui, label: &str, value: &str, value_color: Color32) -> egui::Response {

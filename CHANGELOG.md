@@ -2,6 +2,25 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.3.3] - 2026-12-11
+
+### Added
+- Unified DNA v menu in the top bar: Copy CRUST2 DNA, Paste CRUST2 DNA, and
+  Steal Crust from Image.
+- Vector Undo / Redo / Clear (trash) icon buttons matching the Hints icon.
+- Playable DQT brush improvements: 3×3 frequency brush, Blocky / Blur / Reset DQT
+  presets, and throttled live preview with full telemetry on mouse release.
+
+### Fixed
+- Ctrl+V / Paste now detects `CRUST2-...` DNA codes on the clipboard and applies
+  the recipe to the loaded image, including after undoing to the original.
+
+### Changed
+- Top bar decluttered into logo / Open / Paste / Sample, Undo / Redo / Clear,
+  and DNA / Copy / Save / Export / Hints / Help / Inspector groups.
+
+---
+
 ## [2.3.2] - 2026-12-11
 
 ### Added

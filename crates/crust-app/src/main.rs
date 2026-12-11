@@ -22,7 +22,8 @@ use eframe::egui;
 use history::{ChainRecipe, CompactFrame, CompareTarget, HistoryOp, OpKind, OpStack, SavedPreset};
 use image::RgbImage;
 use panels::{
-    draw_left_sidebar, draw_right_telemetry, draw_scrubber, AppMode, SidebarAction, SidebarParams,
+    draw_left_sidebar, draw_right_telemetry, draw_scrubber, AppMode, DqtInteraction, SidebarAction,
+    SidebarParams,
 };
 use std::borrow::Cow;
 use std::fs;
@@ -52,6 +53,7 @@ enum TopAction {
     ExportDiffPng,
     ExportElaPng,
     CopyDna,
+    PasteDna,
     LoadDetectedDna,
     StealCrust,
     ExportSplitWipeGif,
@@ -220,6 +222,8 @@ struct CrustApp {
     ela_quality: u8,
     dqt_delta_mode: bool,
     dqt_bias: [f32; 64],
+    last_dqt_preview: Instant,
+    dqt_pending_full_eval: bool,
     wet_mix: u8,
     last_wet_mix: u8,
     last_region_box_active: bool,
@@ -317,6 +321,8 @@ impl CrustApp {
             ela_quality: 90,
             dqt_delta_mode: false,
             dqt_bias: [0.0; 64],
+            last_dqt_preview: Instant::now(),
+            dqt_pending_full_eval: false,
             wet_mix: 100,
             last_wet_mix: 100,
             last_region_box_active: false,
@@ -694,6 +700,10 @@ impl CrustApp {
     }
 
     fn recomposite_active_view(&mut self, ctx: &egui::Context) {
+        self.recomposite_active_view_inner(ctx, false);
+    }
+
+    fn recomposite_active_view_inner(&mut self, ctx: &egui::Context, fast_preview: bool) {
         let has_dqt = self.dqt_bias.iter().any(|&b| b > 0.001);
         let region_opt = if self.canvas.region_box_active {
             Some(self.canvas.region_rect)
@@ -763,7 +773,7 @@ impl CrustApp {
             }
         }
 
-        if modified {
+        if modified && !fast_preview {
             let ref_img = self
                 .pinned_ref
                 .as_ref()
@@ -1253,6 +1263,29 @@ impl CrustApp {
         }
     }
 
+    fn paste_dna_from_clipboard(&mut self, ctx: &egui::Context) {
+        let text = match arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
+            Ok(t) => t,
+            Err(e) => {
+                self.status_message = format!("Clipboard has no CRUST2 DNA text: {e}");
+                return;
+            }
+        };
+        let trimmed = text.trim();
+        if !trimmed.starts_with("CRUST2-") {
+            self.status_message = "Clipboard does not contain a CRUST2- DNA code".to_string();
+            return;
+        }
+        if self.original_img.is_none() {
+            self.dna_input = trimmed.to_string();
+            self.status_message =
+                "CRUST2 DNA ready — load an image first, then press Ctrl+V to apply".to_string();
+            return;
+        }
+        self.dna_input = trimmed.to_string();
+        self.load_dna_code(trimmed, ctx);
+    }
+
     fn export_chain_bundle(&mut self) {
         if self.busy || self.history.cursor() == 0 {
             return;
@@ -1558,6 +1591,21 @@ impl CrustApp {
     }
 
     fn load_image_from_clipboard(&mut self, ctx: &egui::Context) {
+        if let Ok(txt) = arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
+            let trimmed = txt.trim();
+            if trimmed.starts_with("CRUST2-") {
+                if self.original_img.is_some() {
+                    self.dna_input = trimmed.to_string();
+                    self.load_dna_code(trimmed, ctx);
+                } else {
+                    self.dna_input = trimmed.to_string();
+                    self.status_message =
+                        "CRUST2 DNA ready — load an image first, then Paste to apply".to_string();
+                }
+                return;
+            }
+        }
+
         let res: Result<(RgbImage, Vec<u8>), String> = arboard::Clipboard::new()
             .map_err(|e| e.to_string())
             .and_then(|mut cb| cb.get_image().map_err(|e| e.to_string()))
@@ -2413,11 +2461,11 @@ impl eframe::App for CrustApp {
                                     ui.add_space(6.0);
                                     if compact_top {
                                         ui.menu_button("File", |ui| {
-                                            if ui.button("Open").clicked() {
+                                            if ui.button("Open Image…").clicked() {
                                                 ui.close_menu();
                                                 action = TopAction::Open;
                                             }
-                                            if ui.button("Paste").clicked() {
+                                            if ui.button("Paste Image / DNA").clicked() {
                                                 ui.close_menu();
                                                 action = TopAction::Paste;
                                             }
@@ -2425,19 +2473,19 @@ impl eframe::App for CrustApp {
                                                 ui.close_menu();
                                                 action = TopAction::LoadSample;
                                             }
-                                            if ui.button("Steal This Crust…").clicked() {
-                                                ui.close_menu();
-                                                action = TopAction::StealCrust;
-                                            }
                                         });
                                     } else {
-                                        if ui.button("Open").clicked() {
+                                        if ui
+                                            .button("Open")
+                                            .on_hover_text("Open an image file from disk")
+                                            .clicked()
+                                        {
                                             action = TopAction::Open;
                                         }
                                         if ui
                                             .button("Paste")
                                             .on_hover_text(
-                                                "Paste image from clipboard (Ctrl/Cmd+V)",
+                                                "Paste image, file path, or CRUST2 DNA from clipboard (Ctrl/Cmd+V)",
                                             )
                                             .clicked()
                                         {
@@ -2446,46 +2494,32 @@ impl eframe::App for CrustApp {
                                         if ui
                                             .button("Sample")
                                             .on_hover_text(
-                                                "Load built-in 800×600 darkroom test chart",
+                                                "Load built-in 800×600 darkroom test chart (Undo restores previous image)",
                                             )
                                             .clicked()
                                         {
                                             action = TopAction::LoadSample;
                                         }
-                                        if ui
-                                            .add_enabled(!self.busy, egui::Button::new("Steal"))
-                                            .on_hover_text(
-                                                "Steal This Crust: extract embedded CRUST2 DNA or forensic recipe from any meme",
-                                            )
-                                            .clicked()
-                                        {
-                                            action = TopAction::StealCrust;
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                self.original_img.is_some() && !self.busy,
-                                                egui::Button::new("Clear"),
-                                            )
-                                            .on_hover_text("Clear loaded image and reset chain")
-                                            .clicked()
-                                        {
-                                            action = TopAction::Clear;
-                                        }
                                     }
                                     theme::vsep(ui, 18.0);
-                                    if ui
-                                        .add_enabled(can_undo, egui::Button::new("Undo"))
+                                    if theme::undo_icon_button(ui, can_undo)
                                         .on_hover_text("Undo step or restore previous image (Ctrl/Cmd+Z)")
                                         .clicked()
                                     {
                                         action = TopAction::Undo;
                                     }
-                                    if ui
-                                        .add_enabled(can_redo, egui::Button::new("Redo"))
+                                    if theme::redo_icon_button(ui, can_redo)
                                         .on_hover_text("Redo step or restore next image (Ctrl/Cmd+Shift+Z)")
                                         .clicked()
                                     {
                                         action = TopAction::Redo;
+                                    }
+                                    let can_clear = self.original_img.is_some() && !self.busy;
+                                    if theme::trash_icon_button(ui, can_clear)
+                                        .on_hover_text("Clear loaded image (Undo restores it)")
+                                        .clicked()
+                                    {
+                                        action = TopAction::Clear;
                                     }
                                     if let Some(meta) = &file_meta {
                                         if !compact_top {
@@ -2532,6 +2566,7 @@ impl eframe::App for CrustApp {
                                     {
                                         action = TopAction::ToggleHints;
                                     }
+                                    theme::vsep(ui, 18.0);
                                     let export_menu = ui.menu_button("Export   ", |ui| {
                                         if ui
                                             .add_enabled(
@@ -2690,14 +2725,60 @@ impl eframe::App for CrustApp {
                                     {
                                         action = TopAction::Copy;
                                     }
-                                    if !compact_top
-                                        && self.history.cursor() > 0
-                                        && theme::decay_toggle(ui, true, "CRUST2")
-                                            .on_hover_text("Click to copy shareable CRUST2 DNA recipe code")
+                                    let has_chain = !self.busy && self.history.cursor() > 0;
+                                    let dna_label = if has_chain {
+                                        egui::RichText::new("DNA   ").color(DECAY_TEXT)
+                                    } else {
+                                        egui::RichText::new("DNA   ").color(TEXT_MID)
+                                    };
+                                    let dna_menu = ui.menu_button(dna_label, |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                has_chain,
+                                                egui::Button::new("Copy CRUST2 DNA"),
+                                            )
+                                            .on_hover_text(
+                                                "Copy shareable CRUST2-... recipe code for the active chain",
+                                            )
                                             .clicked()
-                                    {
-                                        action = TopAction::CopyDna;
-                                    }
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::CopyDna;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !self.busy,
+                                                egui::Button::new("Paste CRUST2 DNA"),
+                                            )
+                                            .on_hover_text(
+                                                "Apply a CRUST2-... recipe code from your clipboard to this image",
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::PasteDna;
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .add_enabled(
+                                                !self.busy,
+                                                egui::Button::new("Steal Crust from Image…"),
+                                            )
+                                            .on_hover_text(
+                                                "Extract embedded CRUST2 DNA or forensic recipe from any meme",
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::StealCrust;
+                                        }
+                                    });
+                                    let dm_rect = dna_menu.response.rect;
+                                    theme::paint_down_caret(
+                                        ui.painter(),
+                                        egui::pos2(dm_rect.right() - 8.0, dm_rect.center().y),
+                                        if has_chain { DECAY_TEXT } else { TEXT_DIM },
+                                    );
                                     action
                                 },
                             );
@@ -2730,6 +2811,7 @@ impl eframe::App for CrustApp {
             TopAction::ExportDiffPng => self.export_diff_png(),
             TopAction::ExportElaPng => self.export_ela_png(),
             TopAction::CopyDna => self.copy_dna_code(),
+            TopAction::PasteDna => self.paste_dna_from_clipboard(ctx),
             TopAction::LoadDetectedDna => {
                 if let Some(code) = self.detected_dna.clone() {
                     self.load_dna_code(&code, ctx);
@@ -3536,7 +3618,7 @@ impl eframe::App for CrustApp {
         };
 
         let mut sparkline_jump: Option<usize> = None;
-        let mut dqt_changed = false;
+        let mut dqt_interaction = DqtInteraction::default();
         if self.show_inspector {
             egui::SidePanel::right("inspector")
                 .exact_width(INSPECTOR_W)
@@ -3546,7 +3628,7 @@ impl eframe::App for CrustApp {
                     egui::Frame::new()
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
-                            let (step, dqt_dirty) = draw_right_telemetry(
+                            let (step, dqt_ev) = draw_right_telemetry(
                                 ui,
                                 baseline_report,
                                 baseline_label,
@@ -3563,9 +3645,7 @@ impl eframe::App for CrustApp {
                             if let Some(st) = step {
                                 sparkline_jump = Some(st);
                             }
-                            if dqt_dirty {
-                                dqt_changed = true;
-                            }
+                            dqt_interaction = dqt_ev;
                         });
                     let rect = ui.max_rect();
                     ui.painter().vline(
@@ -3578,8 +3658,20 @@ impl eframe::App for CrustApp {
         if let Some(step) = sparkline_jump {
             self.scrub_to_cursor(step, ctx);
         }
-        if dqt_changed && self.original_img.is_some() && !self.busy {
-            self.recomposite_active_view(ctx);
+        if self.original_img.is_some() && !self.busy {
+            if dqt_interaction.finished || (dqt_interaction.changed && !dqt_interaction.dragging) {
+                self.dqt_pending_full_eval = false;
+                self.recomposite_active_view_inner(ctx, false);
+            } else if dqt_interaction.dragging && dqt_interaction.changed {
+                self.dqt_pending_full_eval = true;
+                if self.last_dqt_preview.elapsed() >= Duration::from_millis(45) {
+                    self.last_dqt_preview = Instant::now();
+                    self.recomposite_active_view_inner(ctx, true);
+                }
+            } else if !dqt_interaction.dragging && self.dqt_pending_full_eval {
+                self.dqt_pending_full_eval = false;
+                self.recomposite_active_view_inner(ctx, false);
+            }
         }
 
         // ── DARKROOM CANVAS STAGE (FULL CENTRAL AREA) ──────────────────────
