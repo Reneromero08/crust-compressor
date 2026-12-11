@@ -1,6 +1,6 @@
 # crust-compressor
 
-[CI](https://github.com/Reneromero08/crust-compressor/actions)
+[CI](https://github.com/Reneromero08/crust-compressor/actions/workflows/ci.yml)
 [Releases](https://github.com/Reneromero08/crust-compressor/releases)
 [License: MIT](LICENSE)
 
@@ -18,7 +18,7 @@ Unlike filter apps that fake compression artifacts with overlays, every stage in
 - **Multi-codec round-trips:** Real encode → decode cycles for JPEG 4:2:0 (baseline & progressive with IJG quantization tables), lossy VP8 WebP (`libwebp-sys`), pure-Rust AV1/AVIF (`ravif` + `avif-decode`), and lossless PNG.
 - **Clean input normalization:** Automatic EXIF orientation baking on decode, alpha-over-white matte compositing for transparent PNG/WebP/AVIF/clipboard images, and clear detection of unsupported HEIC/HEIF files.
 - **2006–2024 Internet Lifecycle Simulator:** Exact 16-stage historical decay pipeline (`Natural` 420 px Google cache surface or `Medium` 700 px q35 surface) with deterministic `StdRng` seeds.
-- **Composable Platform Route Engine:** Chain any sequence of 21 built-in platform profiles from `assets/platforms.json` (WhatsApp, Facebook, X/Twitter, Instagram, Telegram, Signal, WeChat, Discord, Carrier MMS, WebP & AVIF CDNs, 1.5× / 3× DPR phone screenshots, 20 px watermark crops, YCbCr moldy-green drift, and BT.601 ↔ BT.709 video matrix mismatches). These are the implemented routes; the broader research matrix and known gaps are listed in the coverage table in `COMPRESSIONS.md`.
+- **Composable Platform Route Engine:** Chain any sequence of 32 built-in platform profiles from `assets/platforms.json` (WhatsApp, Facebook, X/Twitter, Instagram, Telegram, Signal, WeChat, Discord, Carrier MMS, Reddit, Snapchat, TikTok, Imgur, WordPress, WebP & AVIF CDNs, 1.5× / 3× DPR phone screenshots, 20 px watermark crops, YCbCr moldy-green drift, BT.601 ↔ BT.709 video matrix mismatches, and lossless passthrough/document routes). These are the implemented routes; the broader research matrix and known gaps are listed in the coverage table in `COMPRESSIONS.md`.
 - **Deep-Fry Presets:** Multi-generation `classic`, `deepfried`, and `lowres` pipelines.
 - **Bundle Exporter:** Export `timeline/`, `manifest.json`, `contact_sheet.jpg`, `decay.gif`, and final frame for both **Lifecycle** and **Custom Route** runs.
 
@@ -117,6 +117,7 @@ crust-compressor/
 │   ├── crust-cli/              # `crust` command-line binary
 │   └── crust-app/              # `crust-app` native egui/eframe desktop studio
 ├── tests/forensic_regression.rs
+├── .github/workflows/          # Cross-platform CI & tagged release builds
 ├── COMPRESSIONS.md             # Deep dive into every codec, profile, and artifact mechanism
 ├── CHANGELOG.md
 └── LICENSE

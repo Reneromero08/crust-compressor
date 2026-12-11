@@ -33,6 +33,10 @@ pub struct PlatformProfile {
     #[serde(default = "default_resample")]
     pub resample: ResampleFilter,
     pub quality: u8,
+    /// When true, the hop carries the current RGB through a lossless PNG
+    /// round-trip and skips all transforms, jitter, and lossy codecs.
+    #[serde(default)]
+    pub passthrough: bool,
     #[serde(default)]
     pub progressive: bool,
     #[serde(default)]

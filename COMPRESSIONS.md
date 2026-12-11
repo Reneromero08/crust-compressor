@@ -51,7 +51,7 @@ first.
 ## 2. Built-In Platform Profiles (`assets/platforms.json`)
 
 Custom routes (`crust route --via ...` or the **Route** tab) chain any combination of the
-21 implemented profiles. These are a curated subset of the wider platform research matrix;
+32 implemented profiles. These are a curated subset of the wider platform research matrix;
 see §2.2 for what is missing.
 
 ### Messaging platforms
@@ -67,6 +67,21 @@ see §2.2 for what is missing.
 | `discord_data_saver` | Discord Mobile Data Saver | JPEG | 640 px | Bilinear | 55 | Baseline | Cellular-class downscale |
 | `mms_carrier` | Carrier MMS | JPEG | 1200 px | Bilinear | 40 | Baseline | Display-P3 ICC strip, heavy jitter (70–90% detail loss) |
 
+### Passthrough / document routes
+
+| Profile ID | Label | Behaviour |
+| --- | --- | --- |
+| `airdrop_passthrough` | AirDrop (Passthrough) | No resize, transforms, jitter, or lossy codec |
+| `imessage_wifi_passthrough` | iMessage Wi-Fi (Passthrough) | Original-quality Apple-to-Apple path |
+| `whatsapp_document` | WhatsApp Document | Document/file mode bypasses photo compression |
+| `telegram_file` | Telegram Send as File | File mode bypasses photo recompression |
+| `signal_document` | Signal Send as Document | Document mode bypasses photo processing |
+| `email_attachment` | Email Attachment (Passthrough) | Attachment path; no recompression |
+
+Passthrough hops short-circuit to a **lossless PNG round-trip** and skip every transform,
+jitter and lossy codec. The route engine receives decoded RGB, so the original container
+bytes and metadata are not preserved; the current pixel buffer is preserved exactly.
+
 ### Social feeds
 
 | Profile ID | Label | Codec | Max Edge | Resample | Quality | Scan | Extra Effects |
@@ -75,6 +90,9 @@ see §2.2 for what is missing.
 | `twitter_reencode` | Twitter / X Re-encode | JPEG | 4096 px | Lanczos | 85 | Progressive | Re-encode path only; Twitter's ≤5 MB / ≤4096 px JPEG passthrough is not modeled |
 | `instagram_feed` | Instagram Feed | JPEG | 1080 px | Lanczos | 72 | Baseline | **No upscale**; subtle feed pop (`saturation: 1.12`, `contrast: 1.05`) |
 | `wechat_moments` | WeChat Moments | JPEG | 1440 px | Bilinear | 58 | Baseline | Display-P3 ICC strip; research range is ~53–75 QF |
+| `reddit_feed` | Reddit Feed | JPEG | — (20 MB cap) | Lanczos | 82 | Baseline | ~q80–85, EXIF stripped, WebP serving |
+| `snapchat_snap` | Snapchat | JPEG | 1920 px | Bilinear | 60 | Baseline | 1080×1920 target; brightness adjustment not modeled |
+| `tiktok_photo` | TikTok Photo | JPEG | 1080 px | Bilinear | 75 | Baseline | 1080-wide target; GPS/device metadata stripped |
 
 ### Modern image CDNs
 
@@ -82,6 +100,13 @@ see §2.2 for what is missing.
 | --- | --- | --- | --- | --- | --- | --- |
 | `webp_cdn` | WebP CDN (generic) | WebP | 1600 px | Lanczos | 75 (WebP) | Lossy VP8 smoothing + cross-codec mismatch; not Substack/Reddit-specific |
 | `avif_cdn` | AVIF CDN (generic) | AVIF | 1600 px | Lanczos | 64 (AVIF) | Pure-Rust AV1 CDEF plastic smoothing; not Cloudflare/WordPress-specific |
+
+### Hosts & CMS
+
+| Profile ID | Label | Codec | Max Edge | Resample | Quality | Scan | Extra Effects |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `imgur_repost` | Imgur Repost | JPEG | — | Lanczos | 75 | Baseline | Above-threshold Imgur recompression; originals under threshold not modeled |
+| `wordpress_media` | WordPress Media | JPEG | 2560 px | Lanczos | 82 | Baseline | WordPress default q82 and 2560 px `-scaled` threshold |
 
 ### Device captures & repost crops
 
@@ -105,11 +130,14 @@ see §2.2 for what is missing.
 `schema_version` is 3. Each profile in `assets/platforms.json` supports:
 
 - identity: `id`, `label`, `category`, `notes`
-- codec: `codec` (`jpeg` / `webp` / `avif` / `png`), `quality`, `progressive`
+- codec: `codec` (`jpeg` / `webp` / `avif` / `png`), `quality`, `progressive`, `passthrough`
 - geometry: `max_long_edge`, `allow_upscale`, `resample` (`lanczos` / `bicubic` / `bilinear` / `nearest`)
 - colour: `icc_strip`, `matrix_mismatch` (`bt601_as_bt709` / `bt709_as_bt601`), `ycbcr_drift_passes`, `saturation`, `contrast`
 - capture: `dpr_scale`, `letterbox_aspect`, `blur_sigma`, `unsharp_radius`, `unsharp_amount_pct`, `unsharp_threshold`
 - damage: `heavy_jitter`, `corrupt_defects`, `watermark_crop_px`
+
+`passthrough: true` makes the hop skip steps 1–12 below and perform a lossless PNG
+round-trip. `quality` is ignored for PNG.
 
 Every hop applies its operations in this fixed order, then jitters and round-trips:
 
@@ -133,26 +161,27 @@ quality, WebP/AVIF use their encoder scales.
 
 ### 2.2 Implemented vs researched coverage
 
-Implemented: the 21 profiles above — WhatsApp (3 modes), Telegram photo, Signal standard,
-Discord (2 modes), MMS, Facebook legacy, Twitter re-encode, Instagram feed, WeChat, generic
-WebP/AVIF CDNs, phone screenshot (1.5×/3×), watermark crop, bad mirror, moldy YCbCr, and
-BT.601/709 mismatches. Lifecycle stages additionally emulate ImageShack, Photobucket, 4chan,
-Tumblr, 9GAG, Imgur, and Google cache as fixed stages, not selectable route profiles.
+Implemented: the 32 profiles above — passthrough/document (6), WhatsApp (3 modes), Telegram
+photo, Signal standard, Discord (2 modes), MMS, Facebook legacy, Twitter re-encode, Instagram
+feed, WeChat, Reddit, Snapchat, TikTok, Imgur, WordPress, generic WebP/AVIF CDNs, phone
+screenshot (1.5×/3×), watermark crop, bad mirror, moldy YCbCr, and BT.601/709 mismatches.
+Lifecycle stages additionally emulate ImageShack, Photobucket, 4chan, Tumblr, 9GAG, Imgur,
+and Google cache as fixed stages, not selectable route profiles.
 
 Not implemented yet:
 
 | Category | Missing routes |
 | --- | --- |
-| Lossless / passthrough | AirDrop, email attachments, iMessage Wi-Fi, WhatsApp/Telegram/Signal document or file mode, Twitter JPEG passthrough, Flickr originals, Wayback captures |
-| Messaging | iMessage MMS, Telegram file, Signal HD/document, Facebook Messenger, LINE, Viber, KakaoTalk |
-| Social | Reddit, TikTok, Snapchat, LinkedIn, Pinterest, Tumblr, 9GAG, YouTube thumbnails |
-| Hosts | Imgur, ImageShack, Photobucket, TinyPic, Flickr |
-| Web / CMS / CDN | WordPress (q82 / 2560 px), Shopify, Cloudflare Polish, Medium, Substack, Google Images |
-| Cloud / email | Google Photos Storage Saver, iCloud Shared Albums, Gmail/Outlook inline images |
+| Lossless / passthrough | Twitter JPEG passthrough, Flickr originals, Wayback captures |
+| Messaging | iMessage MMS, Signal HD, Facebook Messenger, LINE, Viber, KakaoTalk |
+| Social | LinkedIn, Pinterest, Tumblr, 9GAG, YouTube thumbnails |
+| Hosts | ImageShack, Photobucket, TinyPic, Flickr |
+| Web / CMS / CDN | Shopify, Cloudflare Polish, Medium, Substack, Google Images |
+| Cloud / email | Google Photos Storage Saver, iCloud Shared Albums, Gmail/Outlook inline image resampling |
 | OS / format | HEIC/HEIF conversion, HDR gain maps, animated GIF→MP4/WebP |
 
-These are documented candidates, not claims. Adding one requires a profile plus, for
-passthrough routes, a lossless short-circuit in `route.rs`.
+These are documented candidates, not claims. Adding one requires a profile; passthrough
+routes already short-circuit through the lossless PNG path in `route.rs`.
 
 ---
 

@@ -1,5 +1,5 @@
 use crate::analyze::{analyze_image_with_ref, ForensicReport};
-use crate::codec::{roundtrip, EncodedFrame};
+use crate::codec::{roundtrip, CodecFormat, EncodedFrame};
 use crate::color::{
     adjust_saturation_contrast, apply_matrix_mismatch, apply_ycbcr_floor_drift, gaussian_blur,
     simulate_icc_p3_strip, unsharp_mask,
@@ -40,7 +40,9 @@ impl RouteRun {
 }
 
 /// Run an ordered list of platform profile IDs from `assets/platforms.json`.
-/// Every hop performs a real codec encode -> decode round-trip.
+/// Ordinary hops perform a real codec encode -> decode round-trip. Passthrough
+/// hops (AirDrop, document/file modes) carry the current RGB through a lossless
+/// PNG round-trip and skip all transforms, jitter and lossy codecs.
 pub fn run_route<S: AsRef<str>>(
     input: &RgbImage,
     profile_ids: &[S],
@@ -76,6 +78,25 @@ where
         }
         let profile = find_profile(raw_id.as_ref())?;
         on_progress(idx + 1, total, &profile.label);
+
+        // Lossless passthrough/document routes: no resize, no transforms, no
+        // jitter, no lossy codec. The route engine receives decoded RGB, so the
+        // original container bytes and metadata are not recoverable here; PNG
+        // preserves the current pixel buffer exactly.
+        if profile.passthrough {
+            let frame = roundtrip(&current, CodecFormat::Png, 0, false)?;
+            let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, input);
+            current = frame.rgb.clone();
+            hops.push(RouteHopOutput {
+                hop_index: idx + 1,
+                profile_id: profile.id.clone(),
+                label: profile.label.clone(),
+                frame,
+                report,
+            });
+            continue;
+        }
+
         let mut img = current;
 
         if let Some(trim_px) = profile.watermark_crop_px {

@@ -2,6 +2,36 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [1.5.0] - 2026-12-10
+
+### Added
+- **Lossless passthrough/document routes:** `airdrop_passthrough`,
+  `imessage_wifi_passthrough`, `whatsapp_document`, `telegram_file`,
+  `signal_document`, and `email_attachment`. A new `PlatformProfile::passthrough`
+  field short-circuits transforms, jitter and lossy codecs; the hop carries the
+  current RGB through a lossless PNG round-trip.
+- **High-value platform profiles:** `reddit_feed`, `snapchat_snap`,
+  `tiktok_photo`, `imgur_repost`, and `wordpress_media`. The built-in catalog is
+  now 32 profiles.
+- **CI and release workflows:** `.github/workflows/ci.yml` (Linux, macOS and Windows
+  with NASM installed on each) and `.github/workflows/release.yml` (tagged builds
+  including `macos-15-intel` for the x86_64 macOS target, with archive upload).
+
+### Changed
+- README and `COMPRESSIONS.md` now reflect the 32-profile catalog, the passthrough
+  path, and the updated implemented-vs-researched coverage table.
+
+### Tests
+- `passthrough_route_is_pixel_exact_and_lossless_png` asserts that passthrough hops
+  produce PNG frames pixel-identical to their input.
+
+### Notes
+- Passthrough preservation is pixel-lossless PNG, not original-container-byte
+  preservation: the route engine receives decoded RGB, so source JPEG bytes and
+  metadata are already gone before the hop runs.
+
+---
+
 ## [1.4.0] - 2026-12-10
 
 ### Added

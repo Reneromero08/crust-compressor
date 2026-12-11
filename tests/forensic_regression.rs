@@ -156,6 +156,23 @@ fn jpeg_roundtrip_non_mcu_aligned_colour_is_preserved() {
 }
 
 #[test]
+fn passthrough_route_is_pixel_exact_and_lossless_png() {
+    let src = build_synthetic_test_image();
+    let route = run_route(
+        &src,
+        &["airdrop_passthrough", "whatsapp_document", "telegram_file"],
+        7,
+    )
+    .expect("passthrough route");
+
+    assert_eq!(route.hops.len(), 3);
+    for hop in &route.hops {
+        assert_eq!(hop.frame.format, CodecFormat::Png);
+        assert_eq!(hop.frame.rgb.as_raw(), src.as_raw());
+    }
+}
+
+#[test]
 fn custom_route_with_webp_avif_dpr_letterbox_and_watermark_crop() {
     let src = build_synthetic_test_image();
     let small = resize_exact(&src, 320, 320, ResampleFilter::Lanczos).unwrap();

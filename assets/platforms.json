@@ -156,7 +156,7 @@
     },
     {
       "id": "webp_cdn",
-      "label": "WebP CDN (Substack / Reddit)",
+      "label": "WebP CDN (Generic)",
       "category": "cdn",
       "codec": "webp",
       "max_long_edge": 1600,
@@ -164,11 +164,11 @@
       "resample": "lanczos",
       "quality": 75,
       "progressive": false,
-      "notes": "Lossy VP8 WebP CDN hop (waxy smoothing + cross-codec bloat on downstream JPEG)."
+      "notes": "Lossy VP8 WebP CDN hop (waxy smoothing + cross-codec bloat). Not Substack/Reddit-specific."
     },
     {
       "id": "avif_cdn",
-      "label": "AVIF CDN (Cloudflare Polish / WP 6.5+)",
+      "label": "AVIF CDN (Generic)",
       "category": "cdn",
       "codec": "avif",
       "max_long_edge": 1600,
@@ -176,7 +176,7 @@
       "resample": "lanczos",
       "quality": 64,
       "progressive": false,
-      "notes": "Pure-Rust AV1/AVIF CDN hop (CDEF plastic smoothing and flat-gradient banding)."
+      "notes": "Pure-Rust AV1/AVIF CDN hop (CDEF plastic smoothing and flat-gradient banding). Not Cloudflare/WordPress-specific."
     },
     {
       "id": "phone_screenshot",
@@ -207,7 +207,10 @@
       "quality": 78,
       "progressive": false,
       "dpr_scale": 3.0,
-      "letterbox_aspect": [9, 19],
+      "letterbox_aspect": [
+        9,
+        19
+      ],
       "blur_sigma": 0.45,
       "unsharp_radius": 0.9,
       "unsharp_amount_pct": 55.0,
@@ -279,6 +282,138 @@
       "progressive": false,
       "matrix_mismatch": "bt709_as_bt601",
       "notes": "HD BT.709 video capture decoded as BT.601 (darkened reds, sickly yellow-green shift)."
+    },
+    {
+      "id": "airdrop_passthrough",
+      "label": "AirDrop (Passthrough)",
+      "category": "passthrough",
+      "codec": "png",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 100,
+      "passthrough": true,
+      "notes": "Apple-to-Apple AirDrop; bytes and metadata preserved outside the route engine. No jitter or lossy re-encode."
+    },
+    {
+      "id": "imessage_wifi_passthrough",
+      "label": "iMessage Wi-Fi (Passthrough)",
+      "category": "passthrough",
+      "codec": "png",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 100,
+      "passthrough": true,
+      "notes": "Apple-to-Apple iMessage over Wi-Fi; original quality path. Sequence images are carried as lossless PNG."
+    },
+    {
+      "id": "whatsapp_document",
+      "label": "WhatsApp Document",
+      "category": "passthrough",
+      "codec": "png",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 100,
+      "passthrough": true,
+      "notes": "Document/file mode bypasses WhatsApp photo compression; no resize, jitter or lossy codec."
+    },
+    {
+      "id": "telegram_file",
+      "label": "Telegram Send as File",
+      "category": "passthrough",
+      "codec": "png",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 100,
+      "passthrough": true,
+      "notes": "Telegram file mode bypasses photo recompression; metadata preservation is outside the route engine."
+    },
+    {
+      "id": "signal_document",
+      "label": "Signal Send as Document",
+      "category": "passthrough",
+      "codec": "png",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 100,
+      "passthrough": true,
+      "notes": "Signal document mode preserves the file; no photo pipeline."
+    },
+    {
+      "id": "email_attachment",
+      "label": "Email Attachment (Passthrough)",
+      "category": "passthrough",
+      "codec": "png",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 100,
+      "passthrough": true,
+      "notes": "Email attachment path; no recompression. Inline Outlook image resampling is not modeled."
+    },
+    {
+      "id": "reddit_feed",
+      "label": "Reddit Feed",
+      "category": "social",
+      "codec": "jpeg",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 82,
+      "progressive": false,
+      "notes": "i.redd.it ~q80-85, 20MB cap, EXIF stripped, WebP serving. Resolution passthrough under cap."
+    },
+    {
+      "id": "snapchat_snap",
+      "label": "Snapchat",
+      "category": "social",
+      "codec": "jpeg",
+      "max_long_edge": 1920,
+      "allow_upscale": false,
+      "resample": "bilinear",
+      "quality": 60,
+      "progressive": false,
+      "notes": "~q50-70, 1080x1920 target, network-adaptive; brightness adjustment not modeled."
+    },
+    {
+      "id": "tiktok_photo",
+      "label": "TikTok Photo",
+      "category": "social",
+      "codec": "jpeg",
+      "max_long_edge": 1080,
+      "allow_upscale": false,
+      "resample": "bilinear",
+      "quality": 75,
+      "progressive": false,
+      "notes": "~q70-80, 1080-wide target (1080x1920 for portrait), GPS/device metadata stripped."
+    },
+    {
+      "id": "imgur_repost",
+      "label": "Imgur Repost",
+      "category": "host",
+      "codec": "jpeg",
+      "max_long_edge": null,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 75,
+      "progressive": false,
+      "notes": "Above the original-size threshold Imgur recompresses around q75; originals under threshold are not modeled."
+    },
+    {
+      "id": "wordpress_media",
+      "label": "WordPress Media",
+      "category": "cms",
+      "codec": "jpeg",
+      "max_long_edge": 2560,
+      "allow_upscale": false,
+      "resample": "lanczos",
+      "quality": 82,
+      "progressive": false,
+      "notes": "WordPress default q82 and 2560px -scaled threshold; WebP/AVIF plugins not modeled."
     }
   ]
 }
