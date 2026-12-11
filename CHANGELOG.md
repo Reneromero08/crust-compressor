@@ -2,6 +2,19 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.3.6] - 2026-12-11
+
+### Changed
+- Redesigned the 8×8 Luma DQT module:
+  - 112×112 matrix paired with a flush 112px telemetry column, including the
+    header, bold 14pt Mean/hover readout, and bottom-anchored DC/AC axis legend.
+  - Full-width three-segment Blocky | Blur | Reset action bar aligned to the
+    matrix and inspector edges.
+  - Higher contrast between untouched base cells and painted custom cells.
+  - Layout remains 100% static across idle, hover, drag, and reset.
+
+---
+
 ## [2.3.5] - 2026-12-11
 
 ### Fixed

@@ -1628,7 +1628,9 @@ fn draw_dqt_heatmap(
     let mut hovered_cell: Option<(usize, usize, u16, i32)> = None;
     let mut out = DqtInteraction::default();
 
+    // Top row: 112x112 matrix on left + flush 112px telemetry column on right
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::splat(grid_side), Sense::click_and_drag());
         let painter = ui.painter();
@@ -1646,7 +1648,6 @@ fn draw_dqt_heatmap(
                     let col = (((pos.x - rect.left()) / cell).floor() as i32).clamp(0, 7);
                     let row = (((pos.y - rect.top()) / cell).floor() as i32).clamp(0, 7);
                     let erase = shift_held || right_down || resp.secondary_clicked();
-                    // Soft 3x3 brush so a single stroke crushes a visible frequency band
                     for dr in -1i32..=1 {
                         for dc in -1i32..=1 {
                             let nr = row + dr;
@@ -1696,11 +1697,18 @@ fn draw_dqt_heatmap(
                         (0x13 as f32 + norm * 55.0) as u8,
                         (0x16 as f32 + norm * 65.0) as u8,
                     )
+                } else if dqt_bias[idx] > 0.01 {
+                    let boost = dqt_bias[idx].clamp(0.0, 1.0);
+                    (
+                        (0x4a as f32 + boost * (0xb6 - 0x4a) as f32) as u8,
+                        (0x3a as f32 + boost * (0x98 - 0x3a) as f32) as u8,
+                        (0x78 as f32 + boost * (0xf8 - 0x78) as f32) as u8,
+                    )
                 } else {
                     (
-                        (0x13 as f32 + norm * (0x9d - 0x13) as f32) as u8,
-                        (0x13 as f32 + norm * (0x82 - 0x13) as f32) as u8,
-                        (0x16 as f32 + norm * (0xd6 - 0x16) as f32) as u8,
+                        (0x14 as f32 + norm * (0x6e - 0x14) as f32) as u8,
+                        (0x14 as f32 + norm * (0x5a - 0x14) as f32) as u8,
+                        (0x18 as f32 + norm * (0x9e - 0x18) as f32) as u8,
                     )
                 };
                 let c_rect = Rect::from_min_size(
@@ -1711,21 +1719,13 @@ fn draw_dqt_heatmap(
                     Vec2::splat(cell - 1.0),
                 );
                 painter.rect_filled(c_rect, 0.0, Color32::from_rgb(r, g, b));
-                if dqt_bias[idx] > 0.01 {
-                    painter.rect_stroke(
-                        c_rect,
-                        0.0,
-                        Stroke::new(1.0_f32, DECAY_TEXT),
-                        StrokeKind::Inside,
-                    );
-                }
                 if let Some(hp) = hover_pos {
                     if c_rect.contains(hp) {
                         hovered_cell = Some((col, row, val, diff));
                         painter.rect_stroke(
                             c_rect,
                             0.0,
-                            Stroke::new(1.0_f32, TEXT),
+                            Stroke::new(1.2_f32, TEXT),
                             StrokeKind::Inside,
                         );
                     }
@@ -1743,104 +1743,176 @@ fn draw_dqt_heatmap(
             resp,
             hints_enabled,
             "Playable 8×8 Luma DQT Matrix",
-            "Click or drag across cells to paint custom quantization divisors and crush specific DCT frequencies live. Shift-click or right-click to erase.",
+            "Drag across cells to crush specific DCT frequencies live (top-left = 8×8 blocks, bottom-right = blur/ringing). Right-click or Shift-drag to erase.",
         );
 
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new(if delta_mode {
-                    "8×8 vs Q50"
-                } else {
-                    "8×8 LUMA DQT"
-                })
-                .size(9.5)
-                .family(theme::bold_family())
-                .color(TEXT_DIM),
-            );
-            ui.add_space(2.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 46.0),
-                egui::Layout::top_down(egui::Align::LEFT),
-                |ui| {
-                    if let Some((u, v, div, diff)) = hovered_cell {
-                        let kind = if u == 0 && v == 0 { "DC" } else { "AC" };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("{} ({},{})", kind, u, v))
-                                    .size(FS_SM)
-                                    .color(TEXT),
-                            )
-                            .truncate(),
-                        );
-                        let div_str = if delta_mode {
-                            format!("div {} ({:+})", div, diff)
+        // Right telemetry column locked to exact 112px height (flush top & bottom with grid)
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), grid_side),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if delta_mode {
+                            "8×8 VS Q50"
                         } else {
-                            format!("div = {}", div)
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(div_str).size(FS_SM).color(DECAY_TEXT))
-                                .truncate(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("R-click erase").size(9.5).color(TEXT_OFF),
-                            )
-                            .truncate(),
-                        );
+                            "8×8 LUMA DQT"
+                        })
+                        .size(9.5)
+                        .family(theme::bold_family())
+                        .color(TEXT_DIM),
+                    )
+                    .truncate(),
+                );
+                ui.add_space(4.0);
+
+                if let Some((u, v, div, diff)) = hovered_cell {
+                    let kind = if u == 0 && v == 0 { "DC" } else { "AC" };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{} ({},{})", kind, u, v))
+                                .size(14.0)
+                                .family(theme::bold_family())
+                                .color(TEXT),
+                        )
+                        .truncate(),
+                    );
+                    let div_str = if delta_mode {
+                        format!("div {} ({:+})", div, diff)
                     } else {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("Mean = {}", mean))
-                                    .size(FS_SM)
-                                    .color(TEXT_MID),
-                            )
+                        format!("div = {}", div)
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(div_str).size(FS_SM).color(DECAY_TEXT))
                             .truncate(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("DC {} · AC {}", table[0], table[63]))
-                                    .size(FS_SM)
-                                    .color(TEXT_DIM),
-                            )
-                            .truncate(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(if q_luma.is_none() {
-                                    "Drag to crush"
-                                } else {
-                                    "Drag cells"
-                                })
+                    );
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Mean {}", mean))
+                                .size(14.0)
+                                .family(theme::bold_family())
+                                .color(if has_custom { DECAY_TEXT } else { TEXT }),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("DC {} · AC {}", table[0], table[63]))
+                                .size(FS_SM)
+                                .color(TEXT_DIM),
+                        )
+                        .truncate(),
+                    );
+                }
+
+                // Bottom-anchored micro legend (flush with bottom of 8x8 matrix)
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("R-click / Shift erase")
                                 .size(9.5)
                                 .color(TEXT_OFF),
-                            )
-                            .truncate(),
-                        );
-                    }
-                },
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("AC · Fine / Blur")
+                                .size(9.5)
+                                .color(TEXT_DIM),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("DC · Coarse / Blocky")
+                                .size(9.5)
+                                .color(TEXT_DIM),
+                        )
+                        .truncate(),
+                    );
+                });
+            },
+        );
+    });
+
+    // Bottom row: full-width flush 3-segment Swiss action bar [ Blocky | Blur | Reset ]
+    ui.add_space(8.0);
+    let total_w = ui.available_width();
+    let seg_h = 24.0_f32;
+    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, seg_h), Sense::hover());
+    let seg_w = total_w / 3.0;
+    let segments = [
+        (
+            "Blocky",
+            true,
+            "Crush low-frequency DCT cells (heavy 8×8 blocks)",
+        ),
+        (
+            "Blur",
+            true,
+            "Crush high-frequency DCT cells (ringing & detail loss)",
+        ),
+        ("Reset", has_custom, "Reset custom DQT frequency bias"),
+    ];
+    for (idx, (label, enabled, tip)) in segments.iter().enumerate() {
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(bar_rect.left() + idx as f32 * seg_w, bar_rect.top()),
+            Vec2::new(seg_w, seg_h),
+        );
+        let sense = if *enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let sresp = ui
+            .interact(seg_rect, ui.id().with(("dqt_seg", idx)), sense)
+            .on_hover_text(*tip);
+        let hovered = *enabled && sresp.hovered();
+        let fill = if hovered {
+            BG_CONTROL
+        } else if idx == 2 && has_custom {
+            DECAY_MUTED
+        } else {
+            BG_SURFACE
+        };
+        ui.painter().rect_filled(seg_rect, 0.0, fill);
+        let fg = if !*enabled {
+            TEXT_OFF
+        } else if idx == 2 && has_custom {
+            DECAY_TEXT
+        } else if hovered {
+            TEXT
+        } else {
+            TEXT_MID
+        };
+        ui.painter().text(
+            seg_rect.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::new(FS_SM, FontFamily::Proportional),
+            fg,
+        );
+        if idx > 0 {
+            ui.painter().vline(
+                seg_rect.left(),
+                seg_rect.y_range(),
+                Stroke::new(1.0_f32, LINE),
             );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                if ui
-                    .add_sized([48.0, 20.0], egui::Button::new("Blocky"))
-                    .on_hover_text("Crush low-frequency DCT cells (heavy 8×8 blocks)")
-                    .clicked()
-                {
+        }
+        if *enabled && sresp.clicked() {
+            match idx {
+                0 => {
                     *dqt_bias = [0.0; 64];
                     for r in 0..4 {
                         for c in 0..4 {
                             dqt_bias[r * 8 + c] = 1.0;
                         }
                     }
-                    out.changed = true;
-                    out.finished = true;
                 }
-                if ui
-                    .add_sized([40.0, 20.0], egui::Button::new("Blur"))
-                    .on_hover_text("Crush high-frequency DCT cells (ringing & detail loss)")
-                    .clicked()
-                {
+                1 => {
                     *dqt_bias = [0.0; 64];
                     for r in 0..8 {
                         for c in 0..8 {
@@ -1849,29 +1921,24 @@ fn draw_dqt_heatmap(
                             }
                         }
                     }
-                    out.changed = true;
-                    out.finished = true;
                 }
-            });
-            ui.add_space(3.0);
-            if ui
-                .add_enabled_ui(has_custom, |ui| {
-                    ui.add_sized([91.0, 20.0], egui::Button::new("Reset DQT"))
-                        .on_hover_text("Reset custom DQT frequency bias")
-                })
-                .inner
-                .clicked()
-            {
-                *dqt_bias = [0.0; 64];
-                out.changed = true;
-                out.finished = true;
+                _ => {
+                    *dqt_bias = [0.0; 64];
+                }
             }
-        });
-    });
+            out.changed = true;
+            out.finished = true;
+        }
+    }
+    ui.painter().rect_stroke(
+        bar_rect,
+        0.0,
+        Stroke::new(1.0_f32, LINE),
+        StrokeKind::Inside,
+    );
 
     out
 }
-
 fn kv_row(ui: &mut Ui, label: &str, value: &str, value_color: Color32) -> egui::Response {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
