@@ -2,6 +2,18 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.1.0] - 2026-12-11
+
+### Added
+- Chain step scrubber for jumping directly to any operation in the chain.
+- Top-bar Clear action.
+- Refreshed Export menu with caret and grouped top-bar separators.
+
+### Changed
+- UI polish for the v2.0 studio shell.
+
+---
+
 ## [2.0.0] - 2026-12-11
 
 ### Added

@@ -710,9 +710,6 @@ impl CrustApp {
         self.route_run = None;
         self.scrub_stage = 0;
         self.route_scrub_hop = 0;
-        if let Some(op) = self.history.current().cloned() {
-            self.sync_controls_to_op(&op.kind);
-        }
         self.sync_view_to_cursor(ctx);
         self.status_message = "Undo".to_string();
     }
@@ -725,9 +722,6 @@ impl CrustApp {
         self.route_run = None;
         self.scrub_stage = 0;
         self.route_scrub_hop = 0;
-        if let Some(op) = self.history.current().cloned() {
-            self.sync_controls_to_op(&op.kind);
-        }
         self.sync_view_to_cursor(ctx);
         self.status_message = "Redo".to_string();
     }
@@ -952,6 +946,27 @@ impl CrustApp {
                 run,
             });
         }
+    }
+
+    fn scrub_to_cursor(&mut self, target: usize, ctx: &egui::Context) {
+        if self.busy {
+            return;
+        }
+        let target = target.min(self.history.len());
+        if target == self.history.cursor() {
+            return;
+        }
+        while self.history.cursor() > target {
+            self.history.undo();
+        }
+        while self.history.cursor() < target {
+            self.history.redo();
+        }
+        self.lifecycle_run = None;
+        self.route_run = None;
+        self.scrub_stage = 0;
+        self.route_scrub_hop = 0;
+        self.sync_view_to_cursor(ctx);
     }
 
     fn jump_to_cursor(&mut self, target: usize, ctx: &egui::Context) {
@@ -1461,7 +1476,7 @@ impl CrustApp {
                 let db = (p[2] as i32 - o[2] as i32).abs();
                 let delta = dr + dg + db;
                 return Some(format!(
-                    "PROBE ({}, {}) · Orig #{:02X}{:02X}{:02X} → Proc #{:02X}{:02X}{:02X} · ΔRGB {}",
+                    "PROBE ({}, {}) · Orig #{:02X}{:02X}{:02X} → Proc #{:02X}{:02X}{:02X} · dRGB {}",
                     px, py, o[0], o[1], o[2], p[0], p[1], p[2], delta
                 ));
             }
@@ -1944,7 +1959,18 @@ impl eframe::App for CrustApp {
                                         {
                                             action = TopAction::LoadSample;
                                         }
+                                        if ui
+                                            .add_enabled(
+                                                self.original_img.is_some() && !self.busy,
+                                                egui::Button::new("Clear"),
+                                            )
+                                            .on_hover_text("Clear loaded image and reset chain")
+                                            .clicked()
+                                        {
+                                            action = TopAction::Clear;
+                                        }
                                     }
+                                    theme::vsep(ui, 18.0);
                                     if ui
                                         .add_enabled(can_undo, egui::Button::new("Undo"))
                                         .on_hover_text("Undo (Ctrl/Cmd+Z)")
@@ -1993,7 +2019,7 @@ impl eframe::App for CrustApp {
                                     {
                                         action = TopAction::ToggleHints;
                                     }
-                                    ui.menu_button("▾", |ui| {
+                                    let export_menu = ui.menu_button("Export   ", |ui| {
                                         if ui
                                             .add_enabled(
                                                 can_copy,
@@ -2087,6 +2113,12 @@ impl eframe::App for CrustApp {
                                             action = TopAction::Clear;
                                         }
                                     });
+                                    let em_rect = export_menu.response.rect;
+                                    theme::paint_down_caret(
+                                        ui.painter(),
+                                        egui::pos2(em_rect.right() - 8.0, em_rect.center().y),
+                                        TEXT_DIM,
+                                    );
                                     if ui
                                         .add_enabled(can_copy, egui::Button::new("Save"))
                                         .on_hover_text("Save current processed image")
@@ -2144,6 +2176,7 @@ impl eframe::App for CrustApp {
         let mut view_action = ViewAction::None;
         let mut lifecycle_scrubbed = false;
         let mut route_scrubbed = false;
+        let mut chain_scrub_target: Option<usize> = None;
         let probe_text = self.alt_probe_uv.and_then(|uv| self.format_pixel_probe(uv));
         let status_text = short_status(&self.status_message);
 
@@ -2217,6 +2250,8 @@ impl eframe::App for CrustApp {
                             {
                                 view_action = ViewAction::ToggleGrid;
                             }
+
+                            theme::vsep(ui, 16.0);
 
                             let r_diff = theme::toggle(
                                 ui,
@@ -2371,6 +2406,29 @@ impl eframe::App for CrustApp {
                                         ) {
                                             route_scrubbed = true;
                                         }
+                                    } else if !self.history.all().is_empty() {
+                                        let max_steps = self.history.all().len();
+                                        let mut cur_step = self.history.cursor();
+                                        let detail = if cur_step == 0 {
+                                            "Original source".to_string()
+                                        } else {
+                                            self.history
+                                                .all()
+                                                .get(cur_step - 1)
+                                                .map(|op| op.label.clone())
+                                                .unwrap_or_default()
+                                        };
+                                        let track_w = (center_avail - 240.0).clamp(80.0, 220.0);
+                                        if draw_scrubber(
+                                            ui,
+                                            "Timeline",
+                                            &mut cur_step,
+                                            max_steps,
+                                            &detail,
+                                            track_w,
+                                        ) {
+                                            chain_scrub_target = Some(cur_step);
+                                        }
                                     } else {
                                         ui.label(
                                             egui::RichText::new(&status_text)
@@ -2433,6 +2491,9 @@ impl eframe::App for CrustApp {
         }
         if route_scrubbed {
             self.apply_route_scrub(ctx);
+        }
+        if let Some(target) = chain_scrub_target {
+            self.scrub_to_cursor(target, ctx);
         }
 
         match view_action {
@@ -2819,6 +2880,7 @@ impl eframe::App for CrustApp {
             "PROCESSED"
         };
 
+        let mut sparkline_jump: Option<usize> = None;
         if self.show_inspector {
             egui::SidePanel::right("inspector")
                 .exact_width(INSPECTOR_W)
@@ -2828,7 +2890,7 @@ impl eframe::App for CrustApp {
                     egui::Frame::new()
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
-                            draw_right_telemetry(
+                            if let Some(step) = draw_right_telemetry(
                                 ui,
                                 baseline_report,
                                 baseline_label,
@@ -2838,7 +2900,9 @@ impl eframe::App for CrustApp {
                                 &self.history,
                                 &mut self.dqt_delta_mode,
                                 self.hints_enabled,
-                            );
+                            ) {
+                                sparkline_jump = Some(step);
+                            }
                         });
                     let rect = ui.max_rect();
                     ui.painter().vline(
@@ -2847,6 +2911,9 @@ impl eframe::App for CrustApp {
                         egui::Stroke::new(1.0_f32, LINE),
                     );
                 });
+        }
+        if let Some(step) = sparkline_jump {
+            self.scrub_to_cursor(step, ctx);
         }
 
         // ── DARKROOM CANVAS STAGE (FULL CENTRAL AREA) ──────────────────────

@@ -33,9 +33,9 @@ pub const WORDMARK_FS: f32 = 14.0;
 pub const TOP_BAR_H: f32 = 40.0;
 pub const BOTTOM_BAR_H: f32 = 38.0;
 pub const FOOTER_H: f32 = 50.0;
-pub const RAIL_W: f32 = 256.0;
+pub const RAIL_W: f32 = 268.0;
 pub const RAIL_W_COMPACT: f32 = 224.0;
-pub const INSPECTOR_W: f32 = 272.0;
+pub const INSPECTOR_W: f32 = 280.0;
 pub const INSPECTOR_BREAKPOINT: f32 = 1080.0;
 pub const TOP_BAR_COMPACT_BREAKPOINT: f32 = 980.0;
 
@@ -361,4 +361,164 @@ pub fn draw_hairline_badge(
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.min + pad, galley, text_col);
+}
+
+/// Crisp 1px vertical hairline divider for top/bottom studio bars.
+pub fn vsep(ui: &mut Ui, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(5.0, height), egui::Sense::hover());
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), Stroke::new(1.0_f32, LINE));
+}
+
+/// Paints a crisp 6x3 vector down-caret inside the right side of a menu button (zero Unicode tofu).
+pub fn paint_down_caret(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let pts = vec![
+        egui::pos2(center.x - 3.0, center.y - 1.5),
+        egui::pos2(center.x + 3.0, center.y - 1.5),
+        egui::pos2(center.x, center.y + 2.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// Flat Swiss bordered option card (replaces default circular radio buttons).
+pub fn option_card(ui: &mut Ui, active: bool, title: &str, meta: &str) -> Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
+    let painter = ui.painter();
+    let fill = if active {
+        BG_SURFACE
+    } else if resp.hovered() {
+        BG_CONTROL
+    } else {
+        BG_CANVAS
+    };
+    let stroke_col = if active || resp.hovered() {
+        LINE_STRONG
+    } else {
+        LINE
+    };
+    painter.rect_filled(rect, 0.0, fill);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, stroke_col),
+        egui::StrokeKind::Inside,
+    );
+    if active {
+        painter.rect_filled(
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 2.0, rect.bottom())),
+            0.0,
+            TEXT,
+        );
+    }
+    let meta_reserve = if meta.is_empty() { 8.0 } else { 72.0 };
+    let title_clip = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(
+            (rect.right() - meta_reserve).max(rect.left() + 40.0),
+            rect.max.y,
+        ),
+    );
+    painter.with_clip_rect(title_clip).text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(
+            11.5,
+            if active {
+                medium_family()
+            } else {
+                FontFamily::Proportional
+            },
+        ),
+        if active { TEXT } else { TEXT_MID },
+    );
+    if !meta.is_empty() {
+        painter.with_clip_rect(rect).text(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            meta,
+            FontId::new(10.0, FontFamily::Proportional),
+            if active { TEXT_DIM } else { TEXT_OFF },
+        );
+    }
+    resp
+}
+
+/// Full-width flat Swiss segmented control (evenly divides available width with zero overflow).
+pub fn segmented_bar<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    current: &mut T,
+    items: &[(T, &str)],
+    height: f32,
+) -> Response {
+    let n = items.len().max(1);
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, BG_CANVAS);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, LINE),
+        egui::StrokeKind::Inside,
+    );
+
+    let cell_w = rect.width() / n as f32;
+    let hovered = resp.hover_pos().and_then(|p| {
+        if rect.contains(p) {
+            Some(
+                ((p.x - rect.left()) / cell_w)
+                    .floor()
+                    .clamp(0.0, (n - 1) as f32) as usize,
+            )
+        } else {
+            None
+        }
+    });
+
+    for (i, &(val, label)) in items.iter().enumerate() {
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + i as f32 * cell_w, rect.top()),
+            egui::vec2(cell_w, rect.height()),
+        );
+        let active = *current == val;
+        if active {
+            painter.rect_filled(cell, 0.0, BG_SURFACE);
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(cell.left(), cell.bottom() - 1.5), cell.max),
+                0.0,
+                TEXT,
+            );
+        } else if hovered == Some(i) {
+            painter.rect_filled(cell, 0.0, BG_CONTROL);
+        }
+        if i > 0 {
+            painter.vline(cell.left(), cell.y_range(), Stroke::new(1.0_f32, LINE));
+        }
+        painter.with_clip_rect(cell).text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::new(
+                11.0,
+                if active {
+                    medium_family()
+                } else {
+                    FontFamily::Proportional
+                },
+            ),
+            if active { TEXT } else { TEXT_DIM },
+        );
+    }
+
+    if resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let idx = ((pos.x - rect.left()) / cell_w)
+                .floor()
+                .clamp(0.0, (n - 1) as f32) as usize;
+            *current = items[idx].0;
+        }
+    }
+    resp
 }
