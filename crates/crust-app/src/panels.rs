@@ -1,4 +1,4 @@
-use crust_core::{all_profiles, ForensicReport, FryLevel, Surface};
+use crust_core::{all_profiles, build_luma_dqt, ForensicReport, FryLevel, Surface, IJG_LUMA_BASE};
 #[cfg(feature = "caption")]
 use crust_core::{AspectCrop, CaptionFont, CaptionSize, CaptionStyle};
 use egui::{
@@ -12,13 +12,6 @@ use crate::theme::{
     BG_CANVAS, BG_CONTROL, BG_PANEL, BG_SURFACE, DECAY, DECAY_MUTED, DECAY_TEXT, FS, FS_HERO,
     FS_SM, LINE, LINE_STRONG, TEXT, TEXT_DIM, TEXT_MID, TEXT_OFF,
 };
-
-/// Standard JPEG Annex K Luminance Quantization Table (Q50 baseline).
-const IJG_LUMA_BASE: [u16; 64] = [
-    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
-    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113,
-    92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
@@ -49,6 +42,7 @@ pub enum SidebarAction {
     ApplyPreset(Vec<OpKind>),
     SavePreset(String),
     RollCrust,
+    StealCrust,
 }
 
 pub struct SidebarParams<'a> {
@@ -78,6 +72,8 @@ pub struct SidebarParams<'a> {
     pub saved_presets: &'a [SavedPreset],
     pub new_preset_name: &'a mut String,
     pub dna_input: &'a mut String,
+    pub wet_mix: &'a mut u8,
+    pub region_box_active: &'a mut bool,
 }
 
 pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
@@ -108,6 +104,8 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
         saved_presets,
         new_preset_name,
         dna_input,
+        wet_mix,
+        region_box_active,
     } = p;
 
     let mut action = SidebarAction::None;
@@ -485,6 +483,11 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                         }
                     }
 
+                    ui.add_space(10.0);
+                    divider(ui);
+                    ui.add_space(8.0);
+                    mix_and_region_controls(ui, wet_mix, region_box_active, hints_enabled);
+
                     ui.add_space(14.0);
                     divider(ui);
                     ui.add_space(10.0);
@@ -614,6 +617,20 @@ pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
                                         ui.close_menu();
                                         action = SidebarAction::RollCrust;
                                     }
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new("Steal This Crust…")
+                                                .min_size(Vec2::new(206.0, 22.0)),
+                                        )
+                                        .on_hover_text(
+                                            "Extract embedded CRUST2 DNA or forensic recipe from any meme",
+                                        )
+                                        .clicked()
+                                    {
+                                        ui.close_menu();
+                                        action = SidebarAction::StealCrust;
+                                    }
 
                                     ui.separator();
                                     if ui
@@ -719,6 +736,85 @@ fn mode_selector(ui: &mut Ui, mode: &mut AppMode) -> egui::Response {
         (AppMode::DeepFry, "Fry"),
     ];
     theme::segmented_bar(ui, mode, items, 28.0)
+}
+
+fn mix_and_region_controls(
+    ui: &mut Ui,
+    wet_mix: &mut u8,
+    region_box_active: &mut bool,
+    hints_enabled: bool,
+) {
+    // Row 1: Wet / Dry Mix (10%..=100%)
+    ui.horizontal(|ui| {
+        let lbl = ui.label(theme::dim("Wet Mix"));
+        theme::with_hint(
+            lbl,
+            hints_enabled,
+            "Wet / Dry Mix",
+            "DAW-style linear blend between the previous step and processed output (10%–100%). Great for subtle 35%–55% Deep-Fry.",
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let col = if *wet_mix < 100 { DECAY_TEXT } else { TEXT_MID };
+            ui.label(
+                RichText::new(format!("{}%", *wet_mix))
+                    .size(FS_SM)
+                    .family(theme::medium_family())
+                    .color(col),
+            );
+        });
+    });
+    let track_w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(track_w, 16.0), Sense::click_and_drag());
+    if resp.clicked() || resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+            *wet_mix = (10.0 + t * 90.0).round().clamp(10.0, 100.0) as u8;
+        }
+    }
+    let painter = ui.painter();
+    let cy = rect.center().y;
+    let frac = ((*wet_mix as f32 - 10.0) / 90.0).clamp(0.0, 1.0);
+    let thumb_x = rect.left() + frac * (rect.width() - 6.0) + 3.0;
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(rect.left(), cy - 1.0),
+            Pos2::new(rect.right(), cy + 1.0),
+        ),
+        0.0,
+        LINE_STRONG,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(rect.left(), cy - 1.0),
+            Pos2::new(thumb_x, cy + 1.0),
+        ),
+        0.0,
+        DECAY,
+    );
+    painter.rect_filled(
+        Rect::from_center_size(Pos2::new(thumb_x, cy), Vec2::new(5.0, 11.0)),
+        0.0,
+        TEXT,
+    );
+
+    ui.add_space(6.0);
+    // Row 2: Spotlight Region Mask (Full vs Box)
+    ui.horizontal(|ui| {
+        let lbl = ui.label(theme::dim("Region"));
+        theme::with_hint(
+            lbl,
+            hints_enabled,
+            "Spotlight Region Mask",
+            "Switch to Box to drag a spotlight rectangle on the canvas and restrict compression/fry inside it.",
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut mode_val = *region_box_active;
+            ui.allocate_ui(Vec2::new(112.0, 22.0), |ui| {
+                theme::segmented_bar(ui, &mut mode_val, &[(false, "Full"), (true, "Box")], 22.0);
+            });
+            *region_box_active = mode_val;
+        });
+    });
 }
 
 fn seed_row(ui: &mut Ui, seed: &mut u64, hints_enabled: bool) {
@@ -1003,10 +1099,39 @@ pub fn draw_scrubber(
     max: usize,
     detail: &str,
     width: f32,
+    playing: &mut bool,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let (play_rect, play_resp) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::click());
+        let p = ui.painter();
+        let pfill = if *playing {
+            DECAY_MUTED
+        } else if play_resp.hovered() {
+            BG_CONTROL
+        } else {
+            BG_SURFACE
+        };
+        let pstroke = if *playing { DECAY } else { LINE_STRONG };
+        p.rect_filled(play_rect, 0.0, pfill);
+        p.rect_stroke(
+            play_rect,
+            0.0,
+            Stroke::new(1.0_f32, pstroke),
+            StrokeKind::Inside,
+        );
+        if *playing {
+            theme::paint_stop_icon(p, play_rect.center(), DECAY_TEXT);
+        } else {
+            theme::paint_play_icon(p, play_rect.center(), TEXT);
+        }
+        if play_resp
+            .on_hover_text("Play / Pause live decay (Space)")
+            .clicked()
+        {
+            *playing = !*playing;
+        }
         ui.label(
             RichText::new(format!("{} {:02}/{:02}", prefix, *value, max))
                 .size(11.0)
@@ -1083,16 +1208,18 @@ pub fn draw_right_telemetry(
     source_only: bool,
     history: &OpStack,
     dqt_delta_mode: &mut bool,
+    dqt_bias: &mut [f32; 64],
     hints_enabled: bool,
-) -> Option<usize> {
+) -> (Option<usize>, bool) {
     let Some(orig) = baseline else {
         ui.label(theme::dim(
             "Load an image or click Sample to inspect telemetry.",
         ));
-        return None;
+        return (None, false);
     };
     let cur = current.unwrap_or(orig);
     let mut jumped_step: Option<usize> = None;
+    let mut dqt_changed = false;
 
     egui::ScrollArea::vertical()
         .id_salt("forensic_inspector_scroll")
@@ -1275,7 +1402,9 @@ pub fn draw_right_telemetry(
             ui.add_space(2.0);
             ui.add(Label::new(RichText::new(enc).size(FS_SM).color(TEXT_DIM)).wrap());
             ui.add_space(6.0);
-            draw_dqt_heatmap(ui, cur.q_luma, *dqt_delta_mode, hints_enabled);
+            if draw_dqt_heatmap(ui, cur.q_luma, *dqt_delta_mode, dqt_bias, hints_enabled) {
+                dqt_changed = true;
+            }
 
             ui.add_space(12.0);
             divider(ui);
@@ -1334,7 +1463,7 @@ pub fn draw_right_telemetry(
                 "Detects stretched JPEG grids after rescaling (e.g. 12px period when an 8px grid is upscaled 1.5×).",
             );
         });
-    jumped_step
+    (jumped_step, dqt_changed)
 }
 
 fn draw_decay_sparkline(
@@ -1453,40 +1582,56 @@ fn draw_decay_sparkline(
     jumped
 }
 
-fn draw_dqt_heatmap(ui: &mut Ui, q_luma: Option<u8>, delta_mode: bool, hints_enabled: bool) {
-    let Some(q) = q_luma else {
-        ui.label(
-            RichText::new("DQT Matrix: non-JPEG / lossless")
-                .size(FS_SM)
-                .color(TEXT_OFF),
-        );
-        return;
-    };
-
-    let q_clamped = (q as u32).clamp(1, 100);
-    let scale = if q_clamped < 50 {
-        5000 / q_clamped
-    } else {
-        200 - q_clamped * 2
-    };
-
-    let mut table = [0u16; 64];
-    let mut sum = 0u32;
-    for (i, &base) in IJG_LUMA_BASE.iter().enumerate() {
-        let val = ((base as u32 * scale + 50) / 100).clamp(1, 255) as u16;
-        table[i] = val;
-        sum += val as u32;
-    }
+fn draw_dqt_heatmap(
+    ui: &mut Ui,
+    q_luma: Option<u8>,
+    delta_mode: bool,
+    dqt_bias: &mut [f32; 64],
+    hints_enabled: bool,
+) -> bool {
+    let q = q_luma.unwrap_or(82);
+    let table = build_luma_dqt(q, dqt_bias);
+    let sum: u32 = table.iter().map(|&v| v as u32).sum();
     let mean = sum / 64;
+    let has_custom = dqt_bias.iter().any(|&b| b > 0.001);
 
     let grid_side = 112.0_f32;
     let cell = grid_side / 8.0;
     let mut hovered_cell: Option<(usize, usize, u16, i32)> = None;
+    let mut changed = false;
 
     ui.horizontal(|ui| {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(grid_side), Sense::hover());
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::splat(grid_side), Sense::click_and_drag());
         let painter = ui.painter();
         painter.rect_filled(rect, 0.0, BG_CANVAS);
+
+        let shift_held = ui.input(|i| i.modifiers.shift);
+        let right_down = ui.input(|i| i.pointer.secondary_down());
+        if resp.clicked() || resp.dragged() || resp.secondary_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if rect.contains(pos) {
+                    let col = (((pos.x - rect.left()) / cell).floor() as i32).clamp(0, 7) as usize;
+                    let row = (((pos.y - rect.top()) / cell).floor() as i32).clamp(0, 7) as usize;
+                    let idx = row * 8 + col;
+                    let next = if shift_held || right_down || resp.secondary_clicked() {
+                        0.0
+                    } else if resp.dragged() {
+                        (dqt_bias[idx] + 0.18).min(1.0)
+                    } else {
+                        if dqt_bias[idx] >= 0.95 {
+                            0.0
+                        } else {
+                            (dqt_bias[idx] + 0.45).min(1.0)
+                        }
+                    };
+                    if (next - dqt_bias[idx]).abs() > 0.001 {
+                        dqt_bias[idx] = next;
+                        changed = true;
+                    }
+                }
+            }
+        }
 
         let hover_pos = resp.hover_pos();
         for row in 0..8usize {
@@ -1500,7 +1645,6 @@ fn draw_dqt_heatmap(ui: &mut Ui, q_luma: Option<u8>, delta_mode: bool, hints_ena
                     ((val as f32).ln() / 255.0_f32.ln()).clamp(0.0, 1.0)
                 };
                 let (r, g, b) = if delta_mode && diff < 0 {
-                    // Cleaner than Q50 -> cool neutral gray
                     (
                         (0x13 as f32 + norm * 50.0) as u8,
                         (0x13 as f32 + norm * 55.0) as u8,
@@ -1521,6 +1665,14 @@ fn draw_dqt_heatmap(ui: &mut Ui, q_luma: Option<u8>, delta_mode: bool, hints_ena
                     Vec2::splat(cell - 1.0),
                 );
                 painter.rect_filled(c_rect, 0.0, Color32::from_rgb(r, g, b));
+                if dqt_bias[idx] > 0.01 {
+                    painter.rect_stroke(
+                        c_rect,
+                        0.0,
+                        Stroke::new(1.0_f32, DECAY_TEXT),
+                        StrokeKind::Inside,
+                    );
+                }
                 if let Some(hp) = hover_pos {
                     if c_rect.contains(hp) {
                         hovered_cell = Some((col, row, val, diff));
@@ -1544,8 +1696,8 @@ fn draw_dqt_heatmap(ui: &mut Ui, q_luma: Option<u8>, delta_mode: bool, hints_ena
         theme::with_hint(
             resp,
             hints_enabled,
-            "8×8 Luma DQT Matrix",
-            "JPEG quantization divisors for 8×8 DCT frequencies. Brighter purple cells discard more high-frequency detail. Toggle vs Q50 to inspect deviation from standard Q50.",
+            "Playable 8×8 Luma DQT Matrix",
+            "Click or drag across cells to paint custom quantization divisors and crush specific DCT frequencies live. Shift-click or right-click to erase.",
         );
 
         ui.vertical(|ui| {
@@ -1591,11 +1743,32 @@ fn draw_dqt_heatmap(ui: &mut Ui, q_luma: Option<u8>, delta_mode: bool, hints_ena
                         .size(FS_SM)
                         .color(TEXT_DIM),
                 );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(if q_luma.is_none() {
+                        "Drag to crush"
+                    } else {
+                        "Drag cells"
+                    })
+                    .size(9.5)
+                    .color(TEXT_OFF),
+                );
+            }
+            if has_custom {
                 ui.add_space(4.0);
-                ui.label(RichText::new("Hover cell").size(9.5).color(TEXT_OFF));
+                if ui
+                    .add_sized([54.0, 20.0], egui::Button::new("Reset"))
+                    .on_hover_text("Reset custom DQT frequency bias")
+                    .clicked()
+                {
+                    *dqt_bias = [0.0; 64];
+                    changed = true;
+                }
             }
         });
     });
+
+    changed
 }
 
 fn kv_row(ui: &mut Ui, label: &str, value: &str, value_color: Color32) -> egui::Response {

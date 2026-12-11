@@ -8,10 +8,13 @@ mod worker;
 
 use canvas::{CanvasState, InspectMode};
 use crust_core::{
-    all_profiles, analyze_image, composite_rgba_pixel, compute_amplified_diff, compute_ela,
-    compute_ssimulacra2, decode_image_bytes, extract_channel_view, generate_sample_crust_image,
-    render_forensic_proof, roundtrip_png, ChannelView, EncodedFrame, ForensicReport, FryLevel,
-    LifecycleRun, RouteRun, Surface,
+    all_profiles, analyze_image, analyze_image_with_ref, blend_wet_dry_and_region, build_luma_dqt,
+    composite_rgba_pixel, compute_amplified_diff, compute_ela, compute_ssimulacra2,
+    decode_image_bytes, embed_crust_dna, embed_crust_dna_png, export_split_wipe_gif,
+    extract_channel_view, extract_crust_dna_from_bytes, generate_sample_crust_image,
+    recompress_to_target_kb, render_forensic_proof, roundtrip_jpeg, roundtrip_jpeg_with_custom_dqt,
+    roundtrip_png, synthesize_crust_recipe_from_report, ChannelView, EncodedFrame, ForensicReport,
+    FryLevel, LifecycleRun, RouteRun, Surface,
 };
 #[cfg(feature = "caption")]
 use crust_core::{AspectCrop, CaptionFont, CaptionSize, CaptionStyle};
@@ -26,6 +29,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use theme::{
     BG_PANEL, BOTTOM_BAR_H, DANGER, DECAY_TEXT, FS, FS_SM, INSPECTOR_BREAKPOINT, INSPECTOR_W, LINE,
     RAIL_W, RAIL_W_COMPACT, TEXT, TEXT_DIM, TEXT_MID, TOP_BAR_COMPACT_BREAKPOINT, TOP_BAR_H,
@@ -48,6 +52,10 @@ enum TopAction {
     ExportDiffPng,
     ExportElaPng,
     CopyDna,
+    LoadDetectedDna,
+    StealCrust,
+    ExportSplitWipeGif,
+    ByteSniper(u32),
     ToggleHints,
     ToggleShortcuts,
     ToggleInspector,
@@ -60,6 +68,7 @@ enum ViewAction {
     None,
     ToggleSplit,
     ToggleQuad,
+    TogglePinRef,
     ToggleCompareTarget,
     TogglePeep,
     ToggleGrid,
@@ -216,6 +225,16 @@ struct CrustApp {
     diff_gain: f32,
     ela_quality: u8,
     dqt_delta_mode: bool,
+    dqt_bias: [f32; 64],
+    wet_mix: u8,
+    last_wet_mix: u8,
+    last_region_box_active: bool,
+    raw_step_frame: Option<EncodedFrame>,
+    raw_step_report: Option<ForensicReport>,
+    pinned_ref: Option<(RgbImage, egui::TextureHandle, ForensicReport)>,
+    playing_decay: bool,
+    last_play_tick: Instant,
+    detected_dna: Option<String>,
     hints_enabled: bool,
     show_shortcuts: bool,
     saved_presets: Vec<SavedPreset>,
@@ -300,6 +319,16 @@ impl CrustApp {
             diff_gain: 8.0,
             ela_quality: 90,
             dqt_delta_mode: false,
+            dqt_bias: [0.0; 64],
+            wet_mix: 100,
+            last_wet_mix: 100,
+            last_region_box_active: false,
+            raw_step_frame: None,
+            raw_step_report: None,
+            pinned_ref: None,
+            playing_decay: false,
+            last_play_tick: Instant::now(),
+            detected_dna: None,
             hints_enabled: false,
             show_shortcuts: false,
             saved_presets: Vec::new(),
@@ -609,36 +638,31 @@ impl CrustApp {
         if let Some(op) = self.history.current() {
             match op.output.decode_rgb() {
                 Ok(rgb) => {
-                    let disp = self.display_rgb(&rgb);
-                    self.current_frame = Some(EncodedFrame {
+                    self.raw_step_frame = Some(EncodedFrame {
                         rgb,
                         bytes: op.output.bytes.clone(),
                         format: op.output.format,
                         quality: op.output.quality,
                         progressive: op.output.progressive,
                     });
-                    self.current_report = Some(op.report.clone());
-                    self.processed_tex = Some(rgb_to_texture(
-                        ctx,
-                        "processed",
-                        &disp,
-                        self.canvas.pixel_peep,
-                    ));
+                    self.raw_step_report = Some(op.report.clone());
                 }
                 Err(e) => {
+                    self.raw_step_frame = None;
+                    self.raw_step_report = None;
                     self.current_frame = None;
                     self.processed_tex = None;
                     self.status_message = format!("History decode failed: {e}");
                 }
             }
         } else {
-            self.current_frame = None;
-            self.current_report = self.original_report.clone();
-            self.processed_tex = None;
+            self.raw_step_frame = None;
+            self.raw_step_report = self.original_report.clone();
         }
 
         let use_previous = matches!(self.compare_target, CompareTarget::Previous)
             && self.history.previous().is_some();
+        let mut set_compare = false;
         if use_previous {
             if let Some(prev) = self.history.previous() {
                 match prev.output.decode_rgb() {
@@ -652,8 +676,7 @@ impl CrustApp {
                         ));
                         self.compare_rgb = Some(rgb);
                         self.compare_report = Some(prev.report.clone());
-                        self.rebuild_inspect_texture(ctx);
-                        return;
+                        set_compare = true;
                     }
                     Err(e) => {
                         self.status_message = format!("Compare decode failed: {e}");
@@ -661,15 +684,117 @@ impl CrustApp {
                 }
             }
         }
-        self.compare_rgb = self.original_img.clone();
-        self.compare_tex = self.original_tex.clone();
-        self.compare_report = self.original_report.clone();
+        if !set_compare {
+            self.compare_rgb = self.original_img.clone();
+            self.compare_tex = self.original_tex.clone();
+            self.compare_report = self.original_report.clone();
+        }
+        self.recomposite_active_view(ctx);
+    }
+
+    fn recomposite_active_view(&mut self, ctx: &egui::Context) {
+        let has_dqt = self.dqt_bias.iter().any(|&b| b > 0.001);
+        let region_opt = if self.canvas.region_box_active {
+            Some(self.canvas.region_rect)
+        } else {
+            None
+        };
+        let needs_blend = self.wet_mix < 100 || region_opt.is_some();
+
+        // Allow Playable DQT even on original image when no chain steps exist yet
+        let base_frame = match self.raw_step_frame.clone() {
+            Some(f) => Some(f),
+            None if has_dqt => self.original_img.as_ref().map(|orig| EncodedFrame {
+                rgb: orig.clone(),
+                bytes: Vec::new(),
+                format: crust_core::CodecFormat::Jpeg,
+                quality: self
+                    .original_report
+                    .as_ref()
+                    .and_then(|r| r.q_luma)
+                    .unwrap_or(82),
+                progressive: false,
+            }),
+            None => None,
+        };
+
+        let Some(mut frame) = base_frame else {
+            self.current_frame = None;
+            self.current_report = self.original_report.clone();
+            self.processed_tex = None;
+            self.rebuild_inspect_texture(ctx);
+            return;
+        };
+
+        let mut report = self
+            .raw_step_report
+            .clone()
+            .or_else(|| self.original_report.clone());
+        let mut modified = false;
+
+        if has_dqt {
+            let q = report
+                .as_ref()
+                .and_then(|r| r.q_luma)
+                .unwrap_or(frame.quality.clamp(10, 92));
+            let table = build_luma_dqt(q, &self.dqt_bias);
+            if let Ok(crushed) =
+                roundtrip_jpeg_with_custom_dqt(&frame.rgb, &table, q, frame.progressive)
+            {
+                frame = crushed;
+                modified = true;
+            }
+        }
+
+        if needs_blend {
+            let blend_base = self.compare_rgb.as_ref().or(self.original_img.as_ref());
+            if let Some(base) = blend_base {
+                let blended = blend_wet_dry_and_region(base, &frame.rgb, self.wet_mix, region_opt);
+                let reencoded = match frame.format {
+                    crust_core::CodecFormat::Png => roundtrip_png(&blended),
+                    _ => roundtrip_jpeg(&blended, frame.quality.clamp(10, 95), frame.progressive),
+                };
+                if let Ok(mut f) = reencoded {
+                    f.rgb = blended;
+                    frame = f;
+                    modified = true;
+                }
+            }
+        }
+
+        if modified {
+            let ref_img = self
+                .pinned_ref
+                .as_ref()
+                .map(|(img, _, _)| img)
+                .or(self.compare_rgb.as_ref())
+                .or(self.original_img.as_ref());
+            report = Some(match ref_img {
+                Some(r) => analyze_image_with_ref(&frame.bytes, &frame.rgb, r),
+                None => analyze_image(&frame.bytes, &frame.rgb),
+            });
+        }
+
+        let disp = self.display_rgb(&frame.rgb);
+        self.processed_tex = Some(rgb_to_texture(
+            ctx,
+            "processed",
+            &disp,
+            self.canvas.pixel_peep,
+        ));
+        self.current_frame = Some(frame);
+        self.current_report = report;
         self.rebuild_inspect_texture(ctx);
     }
 
     fn rebuild_inspect_texture(&mut self, ctx: &egui::Context) {
         const ELA_GAIN: f32 = 15.0;
-        let base = self.compare_rgb.as_ref().or(self.original_img.as_ref());
+        let base = self
+            .pinned_ref
+            .as_ref()
+            .map(|(img, _, _)| img)
+            .or(self.compare_rgb.as_ref())
+            .or(self.original_img.as_ref());
         let cur = self.current_frame.as_ref().map(|f| &f.rgb);
 
         if self.canvas.quad_mode {
@@ -748,19 +873,36 @@ impl CrustApp {
         self.status_message = "Redo".to_string();
     }
 
+    fn current_dna_code(&self) -> Option<String> {
+        let recipe = self.history.to_chain_recipe();
+        if recipe.ops.is_empty() {
+            None
+        } else {
+            recipe.to_dna_code().ok()
+        }
+    }
+
     fn save_final(&mut self) {
         let Some(frame) = &self.current_frame else {
             return;
         };
         let ext = frame.format.extension();
+        let bytes = match self.current_dna_code() {
+            Some(dna) => embed_crust_dna(&frame.bytes, frame.format, &dna),
+            None => frame.bytes.clone(),
+        };
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name(format!("crust_output.{}", ext))
             .save_file()
         {
-            match fs::write(&path, &frame.bytes) {
+            match fs::write(&path, &bytes) {
                 Ok(_) => {
                     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-                    self.status_message = format!("Saved {}", name);
+                    self.status_message = if self.current_dna_code().is_some() {
+                        format!("Saved {} (CRUST2 metadata embedded)", name)
+                    } else {
+                        format!("Saved {}", name)
+                    };
                 }
                 Err(e) => self.status_message = format!("Save failed: {}", e),
             }
@@ -777,10 +919,8 @@ impl CrustApp {
             return;
         };
         let dna = self
-            .history
-            .to_chain_recipe()
-            .to_dna_code()
-            .unwrap_or_else(|_| "CRUST2-BASE".to_string());
+            .current_dna_code()
+            .unwrap_or_else(|| "CRUST2-BASE".to_string());
         let proof = match render_forensic_proof(orig, &proc_frame.rgb, orig_rep, proc_rep, &dna) {
             Ok(img) => img,
             Err(e) => {
@@ -788,12 +928,24 @@ impl CrustApp {
                 return;
             }
         };
+        let png_frame = match roundtrip_png(&proof) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status_message = format!("Proof PNG encode failed: {e}");
+                return;
+            }
+        };
+        let tagged = if self.current_dna_code().is_some() {
+            embed_crust_dna_png(&png_frame.bytes, &dna)
+        } else {
+            png_frame.bytes
+        };
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name("crust_forensic_proof.png")
             .add_filter("PNG image", &["png"])
             .save_file()
         {
-            match proof.save(&path) {
+            match fs::write(&path, &tagged) {
                 Ok(()) => {
                     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("proof");
                     self.status_message = format!("Saved Forensic Proof {}", name);
@@ -801,6 +953,158 @@ impl CrustApp {
                 Err(e) => self.status_message = format!("Failed to save Proof PNG: {e}"),
             }
         }
+    }
+
+    fn export_split_wipe_gif_dialog(&mut self) {
+        let (Some(orig), Some(proc_frame)) = (
+            self.pinned_ref
+                .as_ref()
+                .map(|(img, _, _)| img)
+                .or(self.original_img.as_ref()),
+            self.current_frame.as_ref(),
+        ) else {
+            return;
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name("crust_split_wipe.gif")
+            .add_filter("GIF animation", &["gif"])
+            .save_file()
+        {
+            match export_split_wipe_gif(orig, &proc_frame.rgb, &path) {
+                Ok(()) => {
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("gif");
+                    self.status_message = format!("Exported Split-Wipe GIF {}", name);
+                }
+                Err(e) => self.status_message = format!("Split-Wipe GIF failed: {e}"),
+            }
+        }
+    }
+
+    fn export_byte_sniper(&mut self, target_kb: u32) {
+        let Some(frame) = &self.current_frame else {
+            return;
+        };
+        let squeezed = match recompress_to_target_kb(&frame.rgb, target_kb, false) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status_message = format!("Byte-Sniper failed: {e}");
+                return;
+            }
+        };
+        let bytes = match self.current_dna_code() {
+            Some(dna) => embed_crust_dna(&squeezed.bytes, crust_core::CodecFormat::Jpeg, &dna),
+            None => squeezed.bytes,
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("crust_sniper_{target_kb}kb.jpg"))
+            .add_filter("JPEG image", &["jpg", "jpeg"])
+            .save_file()
+        {
+            match fs::write(&path, &bytes) {
+                Ok(()) => {
+                    let kb = bytes.len() as f64 / 1024.0;
+                    self.status_message = format!(
+                        "Byte-Sniper saved {:.1} KB (Q{}, target <= {} KB)",
+                        kb, squeezed.quality, target_kb
+                    );
+                }
+                Err(e) => self.status_message = format!("Byte-Sniper save failed: {e}"),
+            }
+        }
+    }
+
+    fn steal_crust_from_dialog(&mut self, ctx: &egui::Context) {
+        if self.busy {
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "avif", "gif"])
+            .pick_file()
+        else {
+            return;
+        };
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status_message = format!("Steal Crust read error: {e}");
+                return;
+            }
+        };
+        let img = match decode_image_bytes(&bytes) {
+            Ok(i) => i,
+            Err(e) => {
+                self.status_message = format!("Steal Crust decode error: {e}");
+                return;
+            }
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wild_meme");
+
+        let (ops, source_tag) = if let Some(dna) = extract_crust_dna_from_bytes(&bytes) {
+            match ChainRecipe::from_dna_code(&dna) {
+                Ok(recipe) => (recipe.ops, "embedded CRUST2 DNA"),
+                Err(_) => {
+                    let rep = analyze_image(&bytes, &img);
+                    (
+                        synthesize_crust_recipe_from_report(&rep, self.seed),
+                        "forensic signature",
+                    )
+                }
+            }
+        } else {
+            let rep = analyze_image(&bytes, &img);
+            (
+                synthesize_crust_recipe_from_report(&rep, self.seed),
+                "forensic signature",
+            )
+        };
+
+        let preset_name = format!("Stolen: {}", stem);
+        self.saved_presets.retain(|p| p.name != preset_name);
+        self.saved_presets.push(SavedPreset {
+            name: preset_name.clone(),
+            ops: ops.clone(),
+        });
+
+        if self.original_img.is_some() {
+            let specs: Vec<(OpKind, bool)> = ops.into_iter().map(|op| (op, true)).collect();
+            self.rebuild_chain_from_specs(
+                specs,
+                format!("Applying stolen crust ({})…", source_tag),
+                ctx,
+            );
+            self.status_message = format!("Stole {} ({}) -> saved preset", stem, source_tag);
+        } else {
+            self.set_loaded_image(
+                ctx,
+                img,
+                bytes,
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string()),
+                format!("Stole {} ({}) -> saved preset", stem, source_tag),
+            );
+        }
+    }
+
+    fn toggle_pin_ref(&mut self, ctx: &egui::Context) {
+        if self.pinned_ref.is_some() {
+            self.pinned_ref = None;
+            self.status_message = "Unpinned Reference A".to_string();
+        } else if let (Some(frame), Some(rep)) =
+            (self.current_frame.as_ref(), self.current_report.as_ref())
+        {
+            let disp = self.display_rgb(&frame.rgb);
+            let tex = rgb_to_texture(ctx, "pinned_ref", &disp, self.canvas.pixel_peep);
+            self.pinned_ref = Some((frame.rgb.clone(), tex, rep.clone()));
+            if !self.canvas.quad_mode && self.canvas.inspect_mode == InspectMode::Normal {
+                self.canvas.split_compare = true;
+            }
+            self.status_message = "Pinned current output as Reference A".to_string();
+        }
+        self.rebuild_inspect_texture(ctx);
     }
 
     fn copy_dna_code(&mut self) {
@@ -1021,6 +1325,7 @@ impl CrustApp {
         file_name: Option<String>,
         label: String,
     ) {
+        let detected_dna = extract_crust_dna_from_bytes(&bytes);
         let report = analyze_image(&bytes, &img);
         let disp = self.display_rgb(&img);
         let tex = rgb_to_texture(ctx, "original", &disp, self.canvas.pixel_peep);
@@ -1051,9 +1356,23 @@ impl CrustApp {
         self.current_frame = None;
         self.current_report = None;
         self.processed_tex = None;
+        self.raw_step_frame = None;
+        self.raw_step_report = self.original_report.clone();
+        self.dqt_bias = [0.0; 64];
+        self.wet_mix = 100;
+        self.last_wet_mix = 100;
+        self.canvas.region_box_active = false;
+        self.last_region_box_active = false;
+        self.pinned_ref = None;
+        self.playing_decay = false;
+        self.detected_dna = detected_dna;
         self.canvas.reset_view();
         self.confirm_clear = false;
-        self.status_message = label;
+        self.status_message = if self.detected_dna.is_some() {
+            format!("{} · Embedded CRUST2 DNA found", label)
+        } else {
+            label
+        };
     }
 
     fn clear_image(&mut self, ctx: &egui::Context) {
@@ -1082,6 +1401,16 @@ impl CrustApp {
         self.current_frame = None;
         self.current_report = None;
         self.processed_tex = None;
+        self.raw_step_frame = None;
+        self.raw_step_report = None;
+        self.dqt_bias = [0.0; 64];
+        self.wet_mix = 100;
+        self.last_wet_mix = 100;
+        self.canvas.region_box_active = false;
+        self.last_region_box_active = false;
+        self.pinned_ref = None;
+        self.playing_decay = false;
+        self.detected_dna = None;
         self.canvas.reset_view();
         self.busy = false;
         self.progress = None;
@@ -1204,48 +1533,32 @@ impl CrustApp {
 
     fn apply_lifecycle_scrub(&mut self, ctx: &egui::Context) {
         if self.scrub_stage == 0 {
-            self.current_frame = None;
-            self.current_report = self.original_report.clone();
-            self.processed_tex = None;
-            self.rebuild_inspect_texture(ctx);
+            self.raw_step_frame = None;
+            self.raw_step_report = self.original_report.clone();
+            self.recomposite_active_view(ctx);
             return;
         }
         if let Some(run) = &self.lifecycle_run {
             if let Some(stage) = run.stages.get(self.scrub_stage - 1) {
-                let disp = self.display_rgb(&stage.frame.rgb);
-                self.current_frame = Some(stage.frame.clone());
-                self.current_report = Some(stage.report.clone());
-                self.processed_tex = Some(rgb_to_texture(
-                    ctx,
-                    "processed",
-                    &disp,
-                    self.canvas.pixel_peep,
-                ));
-                self.rebuild_inspect_texture(ctx);
+                self.raw_step_frame = Some(stage.frame.clone());
+                self.raw_step_report = Some(stage.report.clone());
+                self.recomposite_active_view(ctx);
             }
         }
     }
 
     fn apply_route_scrub(&mut self, ctx: &egui::Context) {
         if self.route_scrub_hop == 0 {
-            self.current_frame = None;
-            self.current_report = self.original_report.clone();
-            self.processed_tex = None;
-            self.rebuild_inspect_texture(ctx);
+            self.raw_step_frame = None;
+            self.raw_step_report = self.original_report.clone();
+            self.recomposite_active_view(ctx);
             return;
         }
         if let Some(run) = &self.route_run {
             if let Some(hop) = run.hops.get(self.route_scrub_hop - 1) {
-                let disp = self.display_rgb(&hop.frame.rgb);
-                self.current_frame = Some(hop.frame.clone());
-                self.current_report = Some(hop.report.clone());
-                self.processed_tex = Some(rgb_to_texture(
-                    ctx,
-                    "processed",
-                    &disp,
-                    self.canvas.pixel_peep,
-                ));
-                self.rebuild_inspect_texture(ctx);
+                self.raw_step_frame = Some(hop.frame.clone());
+                self.raw_step_report = Some(hop.report.clone());
+                self.recomposite_active_view(ctx);
             }
         }
     }
@@ -1367,6 +1680,7 @@ impl CrustApp {
             key_0,
             key_q,
             key_c,
+            key_space,
             key_question,
             key_esc,
         ) = ctx.input(|i| {
@@ -1389,6 +1703,7 @@ impl CrustApp {
                 no_cmd && i.key_pressed(egui::Key::Num0),
                 no_cmd && i.key_pressed(egui::Key::Q),
                 no_cmd && i.key_pressed(egui::Key::C),
+                no_cmd && i.key_pressed(egui::Key::Space),
                 no_cmd
                     && (i.key_pressed(egui::Key::Questionmark)
                         || (i.modifiers.shift && i.key_pressed(egui::Key::Slash))),
@@ -1456,6 +1771,15 @@ impl CrustApp {
         if key_c {
             self.channel_view = self.channel_view.next();
             self.refresh_textures(ctx);
+        }
+        if key_space && !self.busy {
+            let has_timeline = self.lifecycle_run.is_some()
+                || self.route_run.is_some()
+                || !self.history.all().is_empty();
+            if has_timeline {
+                self.playing_decay = !self.playing_decay;
+                self.last_play_tick = Instant::now();
+            }
         }
         if key_0 {
             self.canvas.reset_view();
@@ -1979,6 +2303,10 @@ impl eframe::App for CrustApp {
                                                 ui.close_menu();
                                                 action = TopAction::LoadSample;
                                             }
+                                            if ui.button("Steal This Crust…").clicked() {
+                                                ui.close_menu();
+                                                action = TopAction::StealCrust;
+                                            }
                                         });
                                     } else {
                                         if ui.button("Open").clicked() {
@@ -2001,6 +2329,15 @@ impl eframe::App for CrustApp {
                                             .clicked()
                                         {
                                             action = TopAction::LoadSample;
+                                        }
+                                        if ui
+                                            .add_enabled(!self.busy, egui::Button::new("Steal"))
+                                            .on_hover_text(
+                                                "Steal This Crust: extract embedded CRUST2 DNA or forensic recipe from any meme",
+                                            )
+                                            .clicked()
+                                        {
+                                            action = TopAction::StealCrust;
                                         }
                                         if ui
                                             .add_enabled(
@@ -2036,6 +2373,17 @@ impl eframe::App for CrustApp {
                                                     .size(FS_SM)
                                                     .color(TEXT_DIM),
                                             );
+                                        }
+                                    }
+                                    if self.detected_dna.is_some() && !self.busy {
+                                        ui.add_space(4.0);
+                                        if theme::decay_toggle(ui, true, "Load DNA")
+                                            .on_hover_text(
+                                                "Restore embedded CRUST2 chain recipe found in this image",
+                                            )
+                                            .clicked()
+                                        {
+                                            action = TopAction::LoadDetectedDna;
                                         }
                                     }
                                     action
@@ -2087,6 +2435,50 @@ impl eframe::App for CrustApp {
                                         {
                                             ui.close_menu();
                                             action = TopAction::CopyDna;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                can_copy,
+                                                egui::Button::new("Export Split-Wipe GIF…"),
+                                            )
+                                            .on_hover_text(
+                                                "2-second looping horizontal Before -> After reveal wipe GIF",
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ExportSplitWipeGif;
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .add_enabled(
+                                                can_copy,
+                                                egui::Button::new("Byte-Sniper: Discord (<= 8 MB)"),
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ByteSniper(8192);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                can_copy,
+                                                egui::Button::new("Byte-Sniper: Carrier MMS (<= 300 KB)"),
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ByteSniper(300);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                can_copy,
+                                                egui::Button::new("Byte-Sniper: Micro-Crust (<= 20 KB)"),
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ByteSniper(20);
                                         }
                                         ui.separator();
                                         if ui
@@ -2176,6 +2568,14 @@ impl eframe::App for CrustApp {
                                     {
                                         action = TopAction::Copy;
                                     }
+                                    if !compact_top
+                                        && self.history.cursor() > 0
+                                        && theme::decay_toggle(ui, true, "CRUST2")
+                                            .on_hover_text("Click to copy shareable CRUST2 DNA recipe code")
+                                            .clicked()
+                                    {
+                                        action = TopAction::CopyDna;
+                                    }
                                     action
                                 },
                             );
@@ -2208,6 +2608,14 @@ impl eframe::App for CrustApp {
             TopAction::ExportDiffPng => self.export_diff_png(),
             TopAction::ExportElaPng => self.export_ela_png(),
             TopAction::CopyDna => self.copy_dna_code(),
+            TopAction::LoadDetectedDna => {
+                if let Some(code) = self.detected_dna.clone() {
+                    self.load_dna_code(&code, ctx);
+                }
+            }
+            TopAction::StealCrust => self.steal_crust_from_dialog(ctx),
+            TopAction::ExportSplitWipeGif => self.export_split_wipe_gif_dialog(),
+            TopAction::ByteSniper(kb) => self.export_byte_sniper(kb),
             TopAction::ToggleHints => self.hints_enabled = !self.hints_enabled,
             TopAction::ToggleShortcuts => self.show_shortcuts = !self.show_shortcuts,
             TopAction::ToggleInspector => self.show_inspector = !self.show_inspector,
@@ -2255,6 +2663,23 @@ impl eframe::App for CrustApp {
                             .clicked()
                             {
                                 view_action = ViewAction::ToggleQuad;
+                            }
+
+                            let pinned = self.pinned_ref.is_some();
+                            let r_pin = theme::decay_toggle(
+                                ui,
+                                pinned,
+                                if pinned { "Pinned A" } else { "Pin A" },
+                            );
+                            if theme::with_hint(
+                                r_pin,
+                                hints_on,
+                                "Pin Reference A",
+                                "Freeze the current processed frame as Reference A so you can Split or Diff two different crust chains against each other.",
+                            )
+                            .clicked()
+                            {
+                                view_action = ViewAction::TogglePinRef;
                             }
 
                             if self.canvas.split_compare && self.history.cursor() >= 2 {
@@ -2425,8 +2850,10 @@ impl eframe::App for CrustApp {
                                             run.stages.len(),
                                             &detail,
                                             track_w,
+                                            &mut self.playing_decay,
                                         ) {
                                             lifecycle_scrubbed = true;
+                                            self.playing_decay = false;
                                         }
                                     } else if let Some(run) = &self.route_run {
                                         let detail = if self.route_scrub_hop == 0 {
@@ -2446,8 +2873,10 @@ impl eframe::App for CrustApp {
                                             run.hops.len(),
                                             &detail,
                                             track_w,
+                                            &mut self.playing_decay,
                                         ) {
                                             route_scrubbed = true;
+                                            self.playing_decay = false;
                                         }
                                     } else if !self.history.all().is_empty() {
                                         let max_steps = self.history.all().len();
@@ -2469,8 +2898,10 @@ impl eframe::App for CrustApp {
                                             max_steps,
                                             &detail,
                                             track_w,
+                                            &mut self.playing_decay,
                                         ) {
                                             chain_scrub_target = Some(cur_step);
+                                            self.playing_decay = false;
                                         }
                                     } else {
                                         ui.label(
@@ -2552,6 +2983,7 @@ impl eframe::App for CrustApp {
                 }
                 self.rebuild_inspect_texture(ctx);
             }
+            ViewAction::TogglePinRef => self.toggle_pin_ref(ctx),
             ViewAction::ToggleCompareTarget => {
                 self.compare_target = match self.compare_target {
                     CompareTarget::Original => CompareTarget::Previous,
@@ -2600,6 +3032,38 @@ impl eframe::App for CrustApp {
             self.sync_view_to_cursor(ctx);
         }
 
+        if self.playing_decay && !self.busy {
+            if self.last_play_tick.elapsed() >= Duration::from_millis(220) {
+                self.last_play_tick = Instant::now();
+                if let Some(run) = &self.lifecycle_run {
+                    let max_stage = run.stages.len();
+                    if max_stage > 0 {
+                        self.scrub_stage = (self.scrub_stage + 1) % (max_stage + 1);
+                        self.apply_lifecycle_scrub(ctx);
+                    } else {
+                        self.playing_decay = false;
+                    }
+                } else if let Some(run) = &self.route_run {
+                    let max_hop = run.hops.len();
+                    if max_hop > 0 {
+                        self.route_scrub_hop = (self.route_scrub_hop + 1) % (max_hop + 1);
+                        self.apply_route_scrub(ctx);
+                    } else {
+                        self.playing_decay = false;
+                    }
+                } else if !self.history.all().is_empty() {
+                    let max_steps = self.history.all().len();
+                    let next = (self.history.cursor() + 1) % (max_steps + 1);
+                    self.scrub_to_cursor(next, ctx);
+                } else {
+                    self.playing_decay = false;
+                }
+            }
+            if self.playing_decay {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        }
+
         // ── LEFT RAIL (OPERATION + DAW CHAIN) ──────────────────────────────
         let mut sidebar_action = SidebarAction::None;
         egui::SidePanel::left("left_rail")
@@ -2636,6 +3100,8 @@ impl eframe::App for CrustApp {
                         saved_presets: &self.saved_presets,
                         new_preset_name: &mut self.new_preset_name,
                         dna_input: &mut self.dna_input,
+                        wet_mix: &mut self.wet_mix,
+                        region_box_active: &mut self.canvas.region_box_active,
                     },
                 );
                 let rect = ui.max_rect();
@@ -2890,10 +3356,21 @@ impl eframe::App for CrustApp {
             SidebarAction::RollCrust => {
                 self.roll_crust(ctx);
             }
+            SidebarAction::StealCrust => {
+                self.steal_crust_from_dialog(ctx);
+            }
             SidebarAction::None => {}
         }
 
         // ── RIGHT FORENSIC INSPECTOR ───────────────────────────────────────
+        if self.wet_mix != self.last_wet_mix
+            || self.canvas.region_box_active != self.last_region_box_active
+        {
+            self.last_wet_mix = self.wet_mix;
+            self.last_region_box_active = self.canvas.region_box_active;
+            self.recomposite_active_view(ctx);
+        }
+
         let has_prev_baseline = if self.busy {
             self.history.current().is_some()
         } else {
@@ -2901,24 +3378,31 @@ impl eframe::App for CrustApp {
         };
         let using_previous =
             matches!(self.compare_target, CompareTarget::Previous) && has_prev_baseline;
-        let baseline_label = if using_previous {
+        let using_pinned = self.pinned_ref.is_some();
+        let baseline_label = if using_pinned {
+            "Pinned A"
+        } else if using_previous {
             "Previous"
         } else {
             "Original"
         };
-        let baseline_report = if using_previous {
+        let baseline_report = if let Some((_, _, rep)) = &self.pinned_ref {
+            Some(rep)
+        } else if using_previous {
             self.compare_report
                 .as_ref()
                 .or(self.original_report.as_ref())
         } else {
             self.original_report.as_ref()
         };
-        let cumulative_ssim2 = if self.busy || self.history.cursor() <= 1 {
+        let cumulative_ssim2 = if self.busy || self.history.cursor() <= 1 || using_pinned {
             None
         } else {
             self.history.current().and_then(|op| op.cumulative_ssim2)
         };
-        let left_tag = if using_previous {
+        let left_tag = if using_pinned {
+            "PINNED A"
+        } else if using_previous {
             "PREVIOUS"
         } else {
             "ORIGINAL"
@@ -2930,6 +3414,7 @@ impl eframe::App for CrustApp {
         };
 
         let mut sparkline_jump: Option<usize> = None;
+        let mut dqt_changed = false;
         if self.show_inspector {
             egui::SidePanel::right("inspector")
                 .exact_width(INSPECTOR_W)
@@ -2939,18 +3424,25 @@ impl eframe::App for CrustApp {
                     egui::Frame::new()
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
-                            if let Some(step) = draw_right_telemetry(
+                            let (step, dqt_dirty) = draw_right_telemetry(
                                 ui,
                                 baseline_report,
                                 baseline_label,
                                 self.current_report.as_ref(),
                                 cumulative_ssim2,
-                                self.history.cursor() == 0 && !self.busy,
+                                self.history.cursor() == 0
+                                    && !self.busy
+                                    && !self.dqt_bias.iter().any(|&b| b > 0.001),
                                 &self.history,
                                 &mut self.dqt_delta_mode,
+                                &mut self.dqt_bias,
                                 self.hints_enabled,
-                            ) {
-                                sparkline_jump = Some(step);
+                            );
+                            if let Some(st) = step {
+                                sparkline_jump = Some(st);
+                            }
+                            if dqt_dirty {
+                                dqt_changed = true;
                             }
                         });
                     let rect = ui.max_rect();
@@ -2963,6 +3455,9 @@ impl eframe::App for CrustApp {
         }
         if let Some(step) = sparkline_jump {
             self.scrub_to_cursor(step, ctx);
+        }
+        if dqt_changed && self.original_img.is_some() && !self.busy {
+            self.recomposite_active_view(ctx);
         }
 
         // ── DARKROOM CANVAS STAGE (FULL CENTRAL AREA) ──────────────────────
@@ -2990,9 +3485,15 @@ impl eframe::App for CrustApp {
                         InspectMode::Ela => format!("ELA Q{}", self.ela_quality),
                     }
                 };
-                self.alt_probe_uv = self.canvas.draw(
+                let left_tex = self
+                    .pinned_ref
+                    .as_ref()
+                    .map(|(_, t, _)| t)
+                    .or(self.compare_tex.as_ref())
+                    .or(self.original_tex.as_ref());
+                let (probe, region_changed) = self.canvas.draw(
                     ui,
-                    self.compare_tex.as_ref().or(self.original_tex.as_ref()),
+                    left_tex,
                     active_right_tex,
                     self.quad_diff_tex.as_ref(),
                     self.quad_ela_tex.as_ref(),
@@ -3002,6 +3503,10 @@ impl eframe::App for CrustApp {
                     loupe_active,
                     alt_held,
                 );
+                self.alt_probe_uv = probe;
+                if region_changed && !self.busy {
+                    self.recomposite_active_view(ctx);
+                }
             });
 
         if self.canvas.pixel_peep != self.last_pixel_peep {
@@ -3027,6 +3532,7 @@ impl eframe::App for CrustApp {
                             ("Hold \\", "Flash Original full-frame"),
                             ("Hold L", "4× Forensic Loupe + 8×8 grid"),
                             ("Hold Alt", "Opt-in Pixel Probe in bottom bar"),
+                            ("Space", "Play / Pause live decay scrubber"),
                             ("← / →", "Scrub Lifecycle stages or Route hops"),
                             ("I", "Toggle Forensic Inspector"),
                             ("Ctrl/Cmd + Z / Shift+Z", "Undo / Redo chain step"),

@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage};
-use jpeg_encoder::{ColorType, Encoder as JpegEncoder, SamplingFactor};
+use jpeg_encoder::{ColorType, Encoder as JpegEncoder, QuantizationTableType, SamplingFactor};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
@@ -399,6 +399,333 @@ pub fn recompress_to_target_kb(
     }
 }
 
+/// Standard JPEG Annex K Luminance Quantization Table (Q50 baseline, row-major 8x8).
+pub const IJG_LUMA_BASE: [u16; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113,
+    92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+];
+
+/// Build an 8x8 row-major luma quantization table for `quality` (1..=100) plus per-cell
+/// interactive `bias` (`0.0..=1.0`, each unit adding up to +220 divisor pressure).
+pub fn build_luma_dqt(quality: u8, bias: &[f32; 64]) -> [u16; 64] {
+    let q = (quality as u32).clamp(1, 100);
+    let scale = if q < 50 { 5000 / q } else { 200 - q * 2 };
+    let mut table = [1u16; 64];
+    for i in 0..64 {
+        let base_val = ((IJG_LUMA_BASE[i] as u32 * scale + 50) / 100).clamp(1, 255) as f32;
+        let extra = bias[i].clamp(0.0, 1.0) * 220.0;
+        table[i] = (base_val + extra).round().clamp(1.0, 255.0) as u16;
+    }
+    table
+}
+
+/// Real JPEG encode -> decode round-trip using a custom 8x8 luma quantization table
+/// (row-major 8x8 divisors clamped to 1..=255) and standard chroma quantization at `chroma_quality`.
+pub fn roundtrip_jpeg_with_custom_dqt(
+    img: &RgbImage,
+    luma_table: &[u16; 64],
+    chroma_quality: u8,
+    progressive: bool,
+) -> Result<EncodedFrame> {
+    let q = chroma_quality.clamp(5, 95);
+    let (w, h) = img.dimensions();
+    anyhow::ensure!(
+        w <= u16::MAX as u32 && h <= u16::MAX as u32,
+        "image dimensions {}x{} exceed JPEG 16-bit limit",
+        w,
+        h
+    );
+
+    let mut clamped = [1u16; 64];
+    for (i, &v) in luma_table.iter().enumerate() {
+        clamped[i] = v.clamp(1, 255);
+    }
+
+    let mut bytes = Vec::with_capacity((w * h / 4) as usize);
+    let mut encoder = JpegEncoder::new(&mut bytes, q);
+    encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
+    encoder.set_progressive(progressive);
+    encoder.set_optimized_huffman_tables(false);
+    encoder.set_quantization_tables(
+        QuantizationTableType::Custom(Box::new(clamped)),
+        QuantizationTableType::Default,
+    );
+    encoder
+        .encode(img.as_raw(), w as u16, h as u16, ColorType::Rgb)
+        .context("failed to encode JPEG with custom DQT")?;
+
+    let decoded = image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg)
+        .context("failed to decode custom-DQT JPEG")?
+        .to_rgb8();
+
+    Ok(EncodedFrame {
+        rgb: decoded,
+        bytes,
+        format: CodecFormat::Jpeg,
+        quality: q,
+        progressive,
+    })
+}
+
+/// Blend `processed` over `base` using a DAW-style Wet/Dry mix (`wet_pct` in `0..=100`)
+/// and an optional normalized Spotlight Region Mask `[x, y, w, h]` (`0.0..=1.0`).
+/// Pixels outside the spotlight box remain untouched from `base`.
+pub fn blend_wet_dry_and_region(
+    base: &RgbImage,
+    processed: &RgbImage,
+    wet_pct: u8,
+    region: Option<[f32; 4]>,
+) -> RgbImage {
+    let wet = wet_pct.min(100);
+    if wet == 100 && region.is_none() {
+        return processed.clone();
+    }
+    let (pw, ph) = processed.dimensions();
+    let aligned_base = if base.dimensions() == (pw, ph) {
+        std::borrow::Cow::Borrowed(base)
+    } else {
+        match crate::resample::resize_exact(base, pw, ph, crate::resample::ResampleFilter::Bilinear)
+        {
+            Ok(resized) => std::borrow::Cow::Owned(resized),
+            Err(_) => return processed.clone(),
+        }
+    };
+
+    let alpha = wet as f32 / 100.0;
+    let inv = 1.0 - alpha;
+    let rect = region.map(|[rx, ry, rw, rh]| {
+        let x0 = rx.clamp(0.0, 1.0);
+        let y0 = ry.clamp(0.0, 1.0);
+        let x1 = (x0 + rw.clamp(0.02, 1.0)).min(1.0);
+        let y1 = (y0 + rh.clamp(0.02, 1.0)).min(1.0);
+        (x0, y0, x1, y1)
+    });
+
+    let mut out = RgbImage::new(pw, ph);
+    let fw = pw.max(1) as f32;
+    let fh = ph.max(1) as f32;
+    for y in 0..ph {
+        let v = (y as f32 + 0.5) / fh;
+        for x in 0..pw {
+            let b = aligned_base.get_pixel(x, y);
+            let inside = match rect {
+                Some((x0, y0, x1, y1)) => {
+                    let u = (x as f32 + 0.5) / fw;
+                    u >= x0 && u <= x1 && v >= y0 && v <= y1
+                }
+                None => true,
+            };
+            if !inside || wet == 0 {
+                out.put_pixel(x, y, *b);
+            } else if wet == 100 {
+                out.put_pixel(x, y, *processed.get_pixel(x, y));
+            } else {
+                let p = processed.get_pixel(x, y);
+                let r = (b[0] as f32 * inv + p[0] as f32 * alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let g = (b[1] as f32 * inv + p[1] as f32 * alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let bl = (b[2] as f32 * inv + p[2] as f32 * alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out.put_pixel(x, y, Rgb([r, g, bl]));
+            }
+        }
+    }
+    out
+}
+
+const CRUST_DNA_META_KEY: &str = "CrustDNA";
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in chunk_type.iter().chain(data.iter()) {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Embed a `CRUST2-...` DNA code inside a JPEG byte stream using a standard `COM` (`0xFF 0xFE`) segment.
+pub fn embed_crust_dna_jpeg(bytes: &[u8], dna: &str) -> Vec<u8> {
+    let trimmed = dna.trim();
+    if trimmed.is_empty() || bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return bytes.to_vec();
+    }
+    let payload = format!("{}:{}", CRUST_DNA_META_KEY, trimmed);
+    let payload_bytes = payload.as_bytes();
+    if payload_bytes.len() > 65500 {
+        return bytes.to_vec();
+    }
+    let seg_len = (payload_bytes.len() + 2) as u16;
+    let mut out = Vec::with_capacity(bytes.len() + 4 + payload_bytes.len());
+    out.extend_from_slice(&bytes[..2]); // SOI
+    out.push(0xFF);
+    out.push(0xFE); // COM marker
+    out.extend_from_slice(&seg_len.to_be_bytes());
+    out.extend_from_slice(payload_bytes);
+    out.extend_from_slice(&bytes[2..]);
+    out
+}
+
+/// Embed a `CRUST2-...` DNA code inside a PNG byte stream as a `tEXt` chunk (`CrustDNA\0CRUST2-...`)
+/// inserted right before `IEND`.
+pub fn embed_crust_dna_png(bytes: &[u8], dna: &str) -> Vec<u8> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    let trimmed = dna.trim();
+    if trimmed.is_empty() || bytes.len() < 20 || &bytes[..8] != PNG_SIG {
+        return bytes.to_vec();
+    }
+
+    // Locate IEND chunk
+    let mut pos = 8usize;
+    let mut iend_pos = None;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let ctype = &bytes[pos + 4..pos + 8];
+        if ctype == b"IEND" {
+            iend_pos = Some(pos);
+            break;
+        }
+        let next = pos.saturating_add(12).saturating_add(len);
+        if next > bytes.len() {
+            break;
+        }
+        pos = next;
+    }
+
+    let Some(insert_at) = iend_pos else {
+        return bytes.to_vec();
+    };
+
+    let mut data = Vec::with_capacity(CRUST_DNA_META_KEY.len() + 1 + trimmed.len());
+    data.extend_from_slice(CRUST_DNA_META_KEY.as_bytes());
+    data.push(0);
+    data.extend_from_slice(trimmed.as_bytes());
+
+    let ctype = b"tEXt";
+    let crc = png_crc32(ctype, &data);
+
+    let mut out = Vec::with_capacity(bytes.len() + 12 + data.len());
+    out.extend_from_slice(&bytes[..insert_at]);
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(ctype);
+    out.extend_from_slice(&data);
+    out.extend_from_slice(&crc.to_be_bytes());
+    out.extend_from_slice(&bytes[insert_at..]);
+    out
+}
+
+/// Embed a `CRUST2-...` DNA code into an encoded image buffer when supported (JPEG `COM`, PNG `tEXt`).
+pub fn embed_crust_dna(bytes: &[u8], format: CodecFormat, dna: &str) -> Vec<u8> {
+    match format {
+        CodecFormat::Jpeg => embed_crust_dna_jpeg(bytes, dna),
+        CodecFormat::Png => embed_crust_dna_png(bytes, dna),
+        CodecFormat::Webp | CodecFormat::Avif => bytes.to_vec(),
+    }
+}
+
+fn find_valid_dna_token(text: &str) -> Option<String> {
+    let start = text.find("CRUST2-")?;
+    let candidate: String = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if crate::chain::ChainRecipe::from_dna_code(&candidate).is_ok() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Extract an embedded `CRUST2-...` DNA recipe code from JPEG (`COM`) or PNG (`tEXt`) image bytes.
+pub fn extract_crust_dna_from_bytes(bytes: &[u8]) -> Option<String> {
+    // 1. JPEG COM segments (0xFF 0xFE)
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 1 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                // EOI or SOS (scan data begins)
+                break;
+            }
+            if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            if marker == 0xFE {
+                let payload = &bytes[i + 2..i + seg_len];
+                if let Ok(s) = std::str::from_utf8(payload) {
+                    if let Some(code) = find_valid_dna_token(s) {
+                        return Some(code);
+                    }
+                }
+            }
+            i += seg_len;
+        }
+    }
+
+    // 2. PNG tEXt chunks
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() >= 20 && &bytes[..8] == PNG_SIG {
+        let mut pos = 8usize;
+        while pos + 12 <= bytes.len() {
+            let len =
+                u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                    as usize;
+            let ctype = &bytes[pos + 4..pos + 8];
+            let data_start = pos + 8;
+            let data_end = data_start.saturating_add(len);
+            if data_end + 4 > bytes.len() {
+                break;
+            }
+            if ctype == b"tEXt" {
+                let data = &bytes[data_start..data_end];
+                if let Some(nul) = data.iter().position(|&b| b == 0) {
+                    let val = &data[nul + 1..];
+                    if let Ok(s) = std::str::from_utf8(val) {
+                        if let Some(code) = find_valid_dna_token(s) {
+                            return Some(code);
+                        }
+                    }
+                }
+            } else if ctype == b"IEND" {
+                break;
+            }
+            pos = data_end + 4;
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod target_kb_tests {
     use super::*;
@@ -408,5 +735,73 @@ mod target_kb_tests {
         let img = crate::export::generate_sample_crust_image();
         let squeezed = recompress_to_target_kb(&img, 25, false).expect("target kb");
         assert!(squeezed.bytes.len() <= 25 * 1024);
+    }
+
+    #[test]
+    fn jpeg_and_png_dna_metadata_roundtrip() {
+        use crate::chain::{ChainOp, ChainRecipe};
+        use crate::fry::FryLevel;
+
+        let img = crate::export::generate_sample_crust_image();
+        let recipe = ChainRecipe::new(vec![
+            ChainOp::Fry {
+                level: FryLevel::Classic,
+                seed: 777,
+            },
+            ChainOp::TargetKb {
+                target_kb: 40,
+                progressive: false,
+            },
+        ]);
+        let dna = recipe.to_dna_code().expect("dna");
+
+        let jpg = roundtrip_jpeg(&img, 75, false).expect("jpg");
+        let jpg_tagged = embed_crust_dna(&jpg.bytes, CodecFormat::Jpeg, &dna);
+        assert_eq!(
+            extract_crust_dna_from_bytes(&jpg_tagged).as_deref(),
+            Some(dna.as_str())
+        );
+        // Must still decode cleanly as a valid JPEG
+        let decoded_jpg = decode_image_bytes(&jpg_tagged).expect("decode tagged jpeg");
+        assert_eq!(decoded_jpg.dimensions(), img.dimensions());
+
+        let png = roundtrip_png(&img).expect("png");
+        let png_tagged = embed_crust_dna(&png.bytes, CodecFormat::Png, &dna);
+        assert_eq!(
+            extract_crust_dna_from_bytes(&png_tagged).as_deref(),
+            Some(dna.as_str())
+        );
+        let decoded_png = decode_image_bytes(&png_tagged).expect("decode tagged png");
+        assert_eq!(decoded_png.dimensions(), img.dimensions());
+    }
+
+    #[test]
+    fn custom_dqt_crushes_luma_frequencies() {
+        let img = crate::export::generate_sample_crust_image();
+        let clean_bias = [0.0f32; 64];
+        let mut heavy_bias = [0.0f32; 64];
+        for b in &mut heavy_bias[4..] {
+            *b = 1.0;
+        }
+        let t_clean = build_luma_dqt(80, &clean_bias);
+        let t_heavy = build_luma_dqt(80, &heavy_bias);
+        let f_clean = roundtrip_jpeg_with_custom_dqt(&img, &t_clean, 80, false).expect("clean");
+        let f_heavy = roundtrip_jpeg_with_custom_dqt(&img, &t_heavy, 80, false).expect("heavy");
+        assert_ne!(f_clean.bytes, f_heavy.bytes);
+        assert!(f_heavy.bytes.len() < f_clean.bytes.len());
+    }
+
+    #[test]
+    fn wet_dry_and_spotlight_region_preserves_exterior() {
+        let base = RgbImage::from_pixel(64, 64, Rgb([20, 40, 60]));
+        let proc_img = RgbImage::from_pixel(64, 64, Rgb([220, 140, 160]));
+        let half = blend_wet_dry_and_region(&base, &proc_img, 50, None);
+        assert_eq!(*half.get_pixel(10, 10), Rgb([120, 90, 110]));
+
+        let boxed = blend_wet_dry_and_region(&base, &proc_img, 100, Some([0.25, 0.25, 0.5, 0.5]));
+        // Outside box -> base pixel untouched
+        assert_eq!(*boxed.get_pixel(2, 2), Rgb([20, 40, 60]));
+        // Inside box -> processed pixel applied
+        assert_eq!(*boxed.get_pixel(32, 32), Rgb([220, 140, 160]));
     }
 }

@@ -2,6 +2,27 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.3.0] - 2026-12-11
+
+### Added
+- Embedded `CRUST2` DNA metadata on Save, Forensic Proof PNG, and Byte-Sniper exports,
+  with auto-detection and one-click Load DNA on opened/dropped/pasted exports.
+- Playable 8×8 Luma DQT matrix: click/drag to paint quantization divisors, Shift/right-click
+  to erase, and Reset to restore the Q50 baseline.
+- Wet/Dry Mix (10–100%) for blending the active step with the previous step.
+- Spotlight region mask with a draggable/resizable canvas rectangle.
+- Play/Pause live decay playback (`Space`) on the bottom scrubber.
+- Pin Reference A for comparing/diffing two chains.
+- Steal This Crust: extract embedded DNA or reverse-engineer a forensic chain preset.
+- Export Split-Wipe GIF and Byte-Sniper presets (Discord ≤8 MB, Carrier MMS ≤300 KB,
+  Micro-Crust ≤20 KB).
+- Clickable CRUST2 top-bar DNA chip.
+
+### Changed
+- Window title reports `crust v2.3`.
+
+---
+
 ## [2.2.0] - 2026-12-11
 
 ### Added

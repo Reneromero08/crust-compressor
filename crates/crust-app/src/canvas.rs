@@ -21,7 +21,10 @@ pub struct CanvasState {
     pub pixel_peep: bool,
     pub show_dct_grid: bool,
     pub inspect_mode: InspectMode,
+    pub region_box_active: bool,
+    pub region_rect: [f32; 4],
     dragging_split: bool,
+    dragging_region: u8, // 0 = none, 1 = move, 2 = resize BR corner
 }
 
 impl Default for CanvasState {
@@ -35,7 +38,10 @@ impl Default for CanvasState {
             pixel_peep: false,
             show_dct_grid: false,
             inspect_mode: InspectMode::Normal,
+            region_box_active: false,
+            region_rect: [0.22, 0.18, 0.56, 0.64],
             dragging_split: false,
+            dragging_region: 0,
         }
     }
 }
@@ -46,6 +52,7 @@ impl CanvasState {
         self.pan = Vec2::ZERO;
         self.split_ratio = 0.5;
         self.dragging_split = false;
+        self.dragging_region = 0;
     }
 
     pub fn zoom_by(&mut self, factor: f32) {
@@ -68,7 +75,7 @@ impl CanvasState {
         flash_original: bool,
         loupe_active: bool,
         alt_held: bool,
-    ) -> Option<(f32, f32)> {
+    ) -> (Option<(f32, f32)>, bool) {
         let available = ui.available_rect_before_wrap();
         let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
 
@@ -107,7 +114,7 @@ impl CanvasState {
                     theme::TEXT_DIM,
                 );
             }
-            return None;
+            return (None, false);
         };
 
         // 2×2 Quad Audition Mode (Original | Processed / Diff | ELA)
@@ -122,7 +129,7 @@ impl CanvasState {
                 left_label,
                 right_label,
             );
-            return None;
+            return (None, false);
         }
 
         if response.hovered() {
@@ -135,7 +142,7 @@ impl CanvasState {
 
         let tex_size = display_tex.size_vec2();
         if tex_size.x <= 0.0 || tex_size.y <= 0.0 {
-            return None;
+            return (None, false);
         }
         let fit_scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y) * 0.96;
         let scaled_size = tex_size * fit_scale * self.zoom;
@@ -153,8 +160,36 @@ impl CanvasState {
                 .map(|p| (p.x - divider_x).abs() <= 24.0)
                 .unwrap_or(false);
 
+        let mut region_changed = false;
+        let spot_rect = Rect::from_min_size(
+            Pos2::new(
+                img_rect.left() + self.region_rect[0] * img_rect.width(),
+                img_rect.top() + self.region_rect[1] * img_rect.height(),
+            ),
+            Vec2::new(
+                self.region_rect[2] * img_rect.width(),
+                self.region_rect[3] * img_rect.height(),
+            ),
+        );
+        let br_corner = spot_rect.right_bottom();
+        let can_region = self.region_box_active && !flash_original && !self.quad_mode;
+        let near_region_br = can_region
+            && response
+                .hover_pos()
+                .map(|p| (p - br_corner).length() <= 14.0)
+                .unwrap_or(false);
+        let inside_region = can_region
+            && response
+                .hover_pos()
+                .map(|p| spot_rect.contains(p))
+                .unwrap_or(false);
+
         if near_divider || (self.dragging_split && response.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if near_region_br || self.dragging_region == 2 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        } else if inside_region || self.dragging_region == 1 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         } else if alt_held && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
@@ -165,6 +200,16 @@ impl CanvasState {
                     .interact_pointer_pos()
                     .map(|p| (p.x - divider_x).abs() <= 24.0)
                     .unwrap_or(false);
+            self.dragging_region = 0;
+            if !self.dragging_split && can_region {
+                if let Some(p) = response.interact_pointer_pos() {
+                    if (p - br_corner).length() <= 14.0 {
+                        self.dragging_region = 2;
+                    } else if spot_rect.contains(p) {
+                        self.dragging_region = 1;
+                    }
+                }
+            }
         }
 
         if response.dragged() {
@@ -173,13 +218,38 @@ impl CanvasState {
                     self.split_ratio =
                         ((pos.x - img_rect.left()) / img_rect.width()).clamp(0.02, 0.98);
                 }
+            } else if self.dragging_region == 1 {
+                let d = response.drag_delta();
+                let dx = d.x / img_rect.width().max(1.0);
+                let dy = d.y / img_rect.height().max(1.0);
+                self.region_rect[0] =
+                    (self.region_rect[0] + dx).clamp(0.0, 1.0 - self.region_rect[2]);
+                self.region_rect[1] =
+                    (self.region_rect[1] + dy).clamp(0.0, 1.0 - self.region_rect[3]);
+                region_changed = true;
+            } else if self.dragging_region == 2 {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let u =
+                        ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.05, 1.0);
+                    let v =
+                        ((pos.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.05, 1.0);
+                    self.region_rect[2] =
+                        (u - self.region_rect[0]).clamp(0.08, 1.0 - self.region_rect[0]);
+                    self.region_rect[3] =
+                        (v - self.region_rect[1]).clamp(0.08, 1.0 - self.region_rect[1]);
+                    region_changed = true;
+                }
             } else {
                 self.pan += response.drag_delta();
             }
         }
 
         if response.drag_stopped() {
+            if self.dragging_region != 0 {
+                region_changed = true;
+            }
             self.dragging_split = false;
+            self.dragging_region = 0;
         }
 
         let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
@@ -312,6 +382,67 @@ impl CanvasState {
             }
         }
 
+        // Spotlight Region Mask overlay (draggable box restricting compression/fry)
+        if can_region {
+            let sr = Rect::from_min_size(
+                Pos2::new(
+                    img_rect.left() + self.region_rect[0] * img_rect.width(),
+                    img_rect.top() + self.region_rect[1] * img_rect.height(),
+                ),
+                Vec2::new(
+                    self.region_rect[2] * img_rect.width(),
+                    self.region_rect[3] * img_rect.height(),
+                ),
+            );
+            let shade = Color32::from_rgba_unmultiplied(5, 5, 5, 110);
+            // 4 surrounding dim bands
+            painter.rect_filled(
+                Rect::from_min_max(img_rect.min, Pos2::new(img_rect.max.x, sr.top())),
+                0.0,
+                shade,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(img_rect.min.x, sr.bottom()), img_rect.max),
+                0.0,
+                shade,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(img_rect.min.x, sr.top()),
+                    Pos2::new(sr.left(), sr.bottom()),
+                ),
+                0.0,
+                shade,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(sr.right(), sr.top()),
+                    Pos2::new(img_rect.max.x, sr.bottom()),
+                ),
+                0.0,
+                shade,
+            );
+            painter.rect_stroke(
+                sr,
+                0.0,
+                Stroke::new(1.5_f32, theme::DECAY_TEXT),
+                StrokeKind::Inside,
+            );
+            // Bottom-right resize handle
+            let handle = Rect::from_min_max(
+                Pos2::new(sr.right() - 8.0, sr.bottom() - 8.0),
+                sr.right_bottom(),
+            );
+            painter.rect_filled(handle, 0.0, theme::DECAY_TEXT);
+            theme::draw_hairline_badge(
+                &painter,
+                Pos2::new(sr.left() + 4.0, sr.top() + 4.0),
+                egui::Align2::LEFT_TOP,
+                "SPOTLIGHT",
+                235,
+            );
+        }
+
         // Hold L -> 4x forensic loupe with 8x8 macroblock grid
         if loupe_active {
             if let Some(hover) = response.hover_pos() {
@@ -347,12 +478,12 @@ impl CanvasState {
                         ],
                         cross,
                     );
-                    return Some((u, v));
+                    return (Some((u, v)), region_changed);
                 }
             }
         }
 
-        None
+        (None, region_changed)
     }
 }
 

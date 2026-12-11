@@ -380,6 +380,25 @@ pub fn paint_down_caret(painter: &egui::Painter, center: egui::Pos2, color: Colo
     painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
+/// Paints a crisp 6x8 vector Play triangle (zero Unicode tofu).
+pub fn paint_play_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let pts = vec![
+        egui::pos2(center.x - 2.5, center.y - 4.0),
+        egui::pos2(center.x + 3.5, center.y),
+        egui::pos2(center.x - 2.5, center.y + 4.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// Paints a crisp 7x7 vector Stop square (zero Unicode tofu).
+pub fn paint_stop_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    painter.rect_filled(
+        egui::Rect::from_center_size(center, egui::vec2(7.0, 7.0)),
+        0.0,
+        color,
+    );
+}
+
 /// Flat Swiss bordered option card (replaces default circular radio buttons).
 pub fn option_card(ui: &mut Ui, active: bool, title: &str, meta: &str) -> Response {
     let width = ui.available_width();

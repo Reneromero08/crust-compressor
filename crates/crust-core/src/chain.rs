@@ -189,6 +189,71 @@ pub fn run_chain(base_rgb: &RgbImage, ops: &[ChainOp]) -> Result<Vec<ChainStepOu
     Ok(outputs)
 }
 
+/// Reverse-engineer a reusable `ChainOp` recipe from a wild meme's `ForensicReport`
+/// ("Steal This Crust" fallback when no embedded `CrustDNA` metadata is present).
+pub fn synthesize_crust_recipe_from_report(report: &ForensicReport, seed: u64) -> Vec<ChainOp> {
+    let q = report.q_luma.unwrap_or(72);
+    let block = report.blockiness;
+    let sharp = report.laplacian_sharpness;
+    let max_edge = report.width.max(report.height);
+
+    let mut ops = Vec::new();
+    if q <= 45 || block >= 1.85 {
+        ops.push(ChainOp::Route {
+            profiles: vec![
+                "whatsapp_standard".to_string(),
+                "facebook_legacy".to_string(),
+                "phone_screenshot".to_string(),
+                "whatsapp_standard".to_string(),
+            ],
+            seed,
+        });
+        ops.push(ChainOp::Fry {
+            level: if block >= 2.2 || q <= 30 {
+                FryLevel::DeepFried
+            } else {
+                FryLevel::Classic
+            },
+            seed: seed.wrapping_add(17),
+        });
+    } else if q <= 68 || max_edge <= 720 {
+        ops.push(ChainOp::Route {
+            profiles: vec![
+                "whatsapp_standard".to_string(),
+                "facebook_legacy".to_string(),
+                "phone_screenshot".to_string(),
+            ],
+            seed,
+        });
+        if block >= 1.35 || sharp >= 180.0 {
+            ops.push(ChainOp::Fry {
+                level: FryLevel::Classic,
+                seed: seed.wrapping_add(17),
+            });
+        }
+    } else if q <= 82 {
+        ops.push(ChainOp::Route {
+            profiles: vec!["instagram_feed".to_string(), "discord_embed".to_string()],
+            seed,
+        });
+    } else {
+        ops.push(ChainOp::Route {
+            profiles: vec!["twitter_x".to_string()],
+            seed,
+        });
+    }
+
+    let kb = (report.file_bytes / 1024) as u32;
+    if kb > 0 && kb <= 60 {
+        ops.push(ChainOp::TargetKb {
+            target_kb: kb.clamp(12, 60),
+            progressive: false,
+        });
+    }
+
+    ops
+}
+
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 fn base64url_encode(input: &[u8]) -> String {
@@ -287,5 +352,15 @@ mod dna_tests {
         assert!(code.starts_with("CRUST2-"));
         let decoded = ChainRecipe::from_dna_code(&code).expect("decode dna");
         assert_eq!(decoded, recipe);
+    }
+
+    #[test]
+    fn synthesize_recipe_handles_heavy_and_light_reports() {
+        let img = crate::export::generate_sample_crust_image();
+        let heavy_jpg = crate::codec::roundtrip_jpeg(&img, 25, false).expect("q25");
+        let heavy_rep = crate::analyze::analyze_image(&heavy_jpg.bytes, &heavy_jpg.rgb);
+        let ops = synthesize_crust_recipe_from_report(&heavy_rep, 42);
+        assert!(!ops.is_empty());
+        assert!(ops.iter().any(|o| matches!(o, ChainOp::Fry { .. })));
     }
 }

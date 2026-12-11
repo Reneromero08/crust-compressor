@@ -477,7 +477,7 @@ pub fn render_forensic_proof(
         let orig_kb = orig_report.file_bytes as f64 / 1024.0;
         let proc_kb = proc_report.file_bytes as f64 / 1024.0;
         let line1 = format!(
-            "CRUST v2.0 FORENSIC PROOF  ·  SSIM2 {}  ·  {}x{}  ·  {:.1} KB -> {:.1} KB  ·  {}  ·  BLOCK {:.2}",
+            "CRUST v2.3 FORENSIC PROOF  ·  SSIM2 {}  ·  {}x{}  ·  {:.1} KB -> {:.1} KB  ·  {}  ·  BLOCK {:.2}",
             ssim, proc_report.width, proc_report.height, orig_kb, proc_kb, q, proc_report.blockiness
         );
         draw_proof_text(
@@ -648,4 +648,56 @@ fn draw_proof_text(
         }
         caret += scaled.h_advance(gid);
     }
+}
+
+/// Export a 2-second looping horizontal Split-Wipe GIF revealing `original` -> `processed`
+/// with a crisp 1px darkroom white divider line.
+pub fn export_split_wipe_gif(
+    original: &RgbImage,
+    processed: &RgbImage,
+    out_path: &Path,
+) -> Result<()> {
+    let canvas_max = 460u32;
+    let orig_base = resize_cap_long_edge(original, canvas_max, ResampleFilter::Lanczos, false)?;
+    let (gw, gh) = (orig_base.width().max(2), orig_base.height().max(2));
+    let proc_base = fit_into_box(processed, gw, gh)?;
+
+    let gw16 = gw as u16;
+    let gh16 = gh as u16;
+    let mut file = File::create(out_path).context("failed to create split-wipe GIF")?;
+    let mut encoder = gif::Encoder::new(&mut file, gw16, gh16, &[])
+        .context("failed to initialize split-wipe GIF encoder")?;
+    encoder
+        .set_repeat(gif::Repeat::Infinite)
+        .context("failed to set split-wipe GIF repeat")?;
+
+    // 24 smooth frames: 12 sweep right -> 12 sweep back
+    let total_frames = 24usize;
+    for i in 0..total_frames {
+        let phase = i as f32 / total_frames as f32;
+        let t = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos(); // smooth 0 -> 1 -> 0
+        let split_x = ((t * gw as f32).round() as u32).min(gw.saturating_sub(1));
+
+        let mut composed = RgbImage::new(gw, gh);
+        for y in 0..gh {
+            for x in 0..gw {
+                let px = if x == split_x {
+                    Rgb([240, 240, 244])
+                } else if x < split_x {
+                    *orig_base.get_pixel(x, y)
+                } else {
+                    *proc_base.get_pixel(x, y)
+                };
+                composed.put_pixel(x, y, px);
+            }
+        }
+
+        let raw = composed.into_raw();
+        let mut frame = gif::Frame::from_rgb_speed(gw16, gh16, &raw, 10);
+        frame.delay = 8; // 8 * 10ms = 80ms (~1.92s full loop)
+        encoder
+            .write_frame(&frame)
+            .context("failed to write split-wipe GIF frame")?;
+    }
+    Ok(())
 }
