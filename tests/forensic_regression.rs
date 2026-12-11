@@ -638,3 +638,32 @@ fn amplified_diff_and_ela_detect_compression_error() {
     assert_eq!(ela.dimensions(), compressed.rgb.dimensions());
     assert!(ela.as_raw().iter().any(|&v| v > 15));
 }
+
+#[test]
+fn chain_recipe_execution_and_json_roundtrip() {
+    use crust_core::{run_chain, ChainOp, ChainRecipe, CHAIN_RECIPE_VERSION};
+
+    let base = build_synthetic_test_image();
+    let recipe = ChainRecipe::new(vec![
+        ChainOp::Route {
+            profiles: vec!["whatsapp_standard".into(), "facebook_legacy".into()],
+            seed: 19,
+        },
+        ChainOp::Fry {
+            level: FryLevel::Classic,
+            seed: 23,
+        },
+    ]);
+
+    let json = recipe.to_json_pretty().unwrap();
+    let parsed = ChainRecipe::from_json(&json).unwrap();
+    assert_eq!(parsed.version, CHAIN_RECIPE_VERSION);
+    assert_eq!(parsed, recipe);
+
+    let steps = run_chain(&base, &parsed.ops).unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].label, "Route (2 hops)");
+    assert_eq!(steps[1].label, "Fry (classic)");
+    assert!(steps[1].cumulative_ssim2.is_some());
+    assert!(steps[1].frame.bytes.len() > 100);
+}

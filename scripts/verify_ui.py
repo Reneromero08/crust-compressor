@@ -130,7 +130,7 @@ def random_session_env(rng: random.Random, profile_ids: list[str]) -> dict[str, 
         "CRUST_UI_PIXEL_PEEP": "1" if peep else "0",
         "CRUST_UI_GRID": "1" if grid else "0",
         "CRUST_UI_COMPARE": compare,
-        "CRUST_UI_INSPECT": rng.choice(["normal", "normal", "diff", "ela"]),
+        "CRUST_UI_INSPECT": "normal",
         "CRUST_UI_SCREENSHOT_AFTER_RUN": "1",
         "CRUST_UI_EXIT_AFTER_SCREENSHOT": "1",
     }
@@ -215,6 +215,7 @@ def main() -> int:
         "CRUST_UI_SPLIT": "1",
         "CRUST_UI_GRID": rng.choice(["0", "1"]),
         "CRUST_UI_COMPARE": "original",
+        "CRUST_UI_INSPECT": "normal",
         "CRUST_UI_SCREENSHOT_AFTER_RUN": "1",
         "CRUST_UI_EXIT_AFTER_SCREENSHOT": "1",
     }

@@ -71,7 +71,7 @@ cargo run --release -p crust-app
 
 ## CLI Usage (`crust`)
 
-`life`, `route`, and `fry` accept either a **single image**, **multiple files**, or a **directory** (batch mode).
+`life`, `route`, `fry`, and `chain` accept either a **single image**, **multiple files**, or a **directory** (batch mode).
 
 ```bash
 # 1. Run the 2006-2024 lifecycle simulator and export a full bundle
@@ -88,10 +88,18 @@ crust route input.png --preset custom_route.json --bundle --out ./route_bundle
 # 4. Batch deep-fry an entire folder of images
 crust fry ./memes_in --level deepfried --out ./memes_out
 
-# 5. Inspect forensic metrics & encoder fingerprints (with optional --ref for SSIMULACRA2)
-crust analyze --ref input.png input.png routed.jpg
+# 5. Replay a Chain Recipe JSON saved from crust-app (single file or batch directory)
+crust chain ./memes_in --recipe chain_recipe.json --out ./chained_out
 
-# 6. List all built-in platform profiles (table or --json)
+# 6. Export amplified pixel difference and Error Level Analysis (ELA) maps
+crust diff input.png routed.jpg --gain 8.0 --out diff.png
+crust ela routed.jpg --quality 90 --gain 15.0 --out ela.png
+
+# 7. Inspect forensic metrics & encoder fingerprints (table or --json, optional --ref)
+crust analyze --ref input.png input.png routed.jpg
+crust analyze --json --ref input.png routed.jpg
+
+# 8. List all built-in platform profiles (table or --json)
 crust profiles
 ```
 

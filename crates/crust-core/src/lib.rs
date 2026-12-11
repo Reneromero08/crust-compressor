@@ -1,4 +1,5 @@
 pub mod analyze;
+pub mod chain;
 pub mod codec;
 pub mod color;
 pub mod corrupt;
@@ -14,6 +15,7 @@ pub use analyze::{
     analyze_image, analyze_image_with_ref, compute_amplified_diff, compute_ela,
     compute_ssimulacra2, ForensicReport,
 };
+pub use chain::{run_chain, ChainOp, ChainRecipe, ChainStepOutput, CHAIN_RECIPE_VERSION};
 pub use codec::{
     composite_rgba_pixel, decode_image_bytes, roundtrip, roundtrip_avif, roundtrip_jpeg,
     roundtrip_png, roundtrip_webp, CodecFormat, EncodedFrame,

@@ -1550,7 +1550,7 @@ impl eframe::App for CrustApp {
                         .set_file_name("crust_chain_recipe.json")
                         .save_file()
                     {
-                        let recipe = ChainRecipe::from_stack(&self.history);
+                        let recipe = self.history.to_chain_recipe();
                         match recipe
                             .to_json_pretty()
                             .map_err(|e| e.to_string())

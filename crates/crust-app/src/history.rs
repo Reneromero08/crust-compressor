@@ -1,8 +1,6 @@
-use crust_core::{
-    decode_image_bytes, CodecFormat, EncodedFrame, ForensicReport, FryLevel, Surface,
-};
+use crust_core::{decode_image_bytes, CodecFormat, EncodedFrame, ForensicReport};
+pub use crust_core::{ChainOp as OpKind, ChainRecipe};
 use image::RgbImage;
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompareTarget {
@@ -32,13 +30,6 @@ impl CompactFrame {
     pub fn decode_rgb(&self) -> anyhow::Result<RgbImage> {
         decode_image_bytes(&self.bytes)
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum OpKind {
-    Lifecycle { surface: Surface, seed: u64 },
-    Route { profiles: Vec<String>, seed: u64 },
-    Fry { level: FryLevel, seed: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -129,42 +120,16 @@ impl OpStack {
     }
 }
 
-pub const CHAIN_RECIPE_VERSION: u32 = 1;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChainRecipe {
-    pub version: u32,
-    pub ops: Vec<OpKind>,
-}
-
-impl ChainRecipe {
-    pub fn from_stack(stack: &OpStack) -> Self {
-        Self {
-            version: CHAIN_RECIPE_VERSION,
-            ops: stack.applied().iter().map(|op| op.kind.clone()).collect(),
-        }
-    }
-
-    pub fn to_json_pretty(&self) -> anyhow::Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
-    }
-
-    pub fn from_json(raw: &str) -> anyhow::Result<Self> {
-        let recipe: Self = serde_json::from_str(raw)?;
-        if recipe.version != CHAIN_RECIPE_VERSION {
-            anyhow::bail!("unsupported chain recipe version {}", recipe.version);
-        }
-        if recipe.ops.is_empty() {
-            anyhow::bail!("chain recipe contains no operations");
-        }
-        Ok(recipe)
+impl OpStack {
+    pub fn to_chain_recipe(&self) -> ChainRecipe {
+        ChainRecipe::new(self.applied().iter().map(|op| op.kind.clone()).collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crust_core::{analyze_image, roundtrip_jpeg};
+    use crust_core::{analyze_image, roundtrip_jpeg, FryLevel, CHAIN_RECIPE_VERSION};
 
     fn dummy_op(label: &str) -> HistoryOp {
         let img = image::RgbImage::from_pixel(16, 16, image::Rgb([120, 80, 40]));
@@ -263,7 +228,7 @@ mod tests {
             cumulative_ssim2: None,
         });
 
-        let recipe = ChainRecipe::from_stack(&stack);
+        let recipe = stack.to_chain_recipe();
         assert_eq!(recipe.version, CHAIN_RECIPE_VERSION);
         assert_eq!(recipe.ops.len(), 2);
 

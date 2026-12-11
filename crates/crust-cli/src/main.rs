@@ -1,9 +1,9 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use crust_core::{
-    all_profiles, analyze_image, analyze_image_with_ref, decode_image_bytes,
-    export_lifecycle_bundle, export_route_bundle, run_fry, run_lifecycle, run_route, FryLevel,
-    RoutePreset, Surface,
+    all_profiles, analyze_image, analyze_image_with_ref, compute_amplified_diff, compute_ela,
+    decode_image_bytes, export_lifecycle_bundle, export_route_bundle, run_chain, run_fry,
+    run_lifecycle, run_route, ChainRecipe, FryLevel, RoutePreset, Surface,
 };
 use rand::Rng;
 use std::fs;
@@ -105,11 +105,53 @@ enum Commands {
         #[arg(long)]
         seed: Option<u64>,
     },
+    /// Replay a saved multi-operation Chain Recipe JSON (supports batch files/dirs)
+    Chain {
+        /// One or more input image paths or directories
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Path to a Chain Recipe JSON file exported from crust-app or authored by hand
+        #[arg(long)]
+        recipe: PathBuf,
+        /// Output file path (single file) or output directory (batch mode)
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Export an amplified pixel difference heatmap PNG between a baseline and processed image
+    Diff {
+        /// Baseline / original image path
+        baseline: PathBuf,
+        /// Target / processed image path
+        target: PathBuf,
+        /// Output PNG path
+        #[arg(long)]
+        out: PathBuf,
+        /// Amplification gain multiplier (default: 8.0)
+        #[arg(long, default_value_t = 8.0)]
+        gain: f32,
+    },
+    /// Export an Error Level Analysis (ELA) residual PNG for an image
+    Ela {
+        /// Input image path
+        input: PathBuf,
+        /// Output PNG path
+        #[arg(long)]
+        out: PathBuf,
+        /// JPEG re-encode quality used for ELA (1-100, default: 90)
+        #[arg(long, default_value_t = 90)]
+        quality: u8,
+        /// Amplification gain multiplier (default: 15.0)
+        #[arg(long, default_value_t = 15.0)]
+        gain: f32,
+    },
     /// Inspect forensic metrics (dims, bpp, B/px, JPEG DQT QF, encoder fingerprint, Laplacian, blockiness, SSIMULACRA2)
     Analyze {
         /// Optional reference original image for SSIMULACRA2 scoring
         #[arg(long = "ref")]
         reference: Option<PathBuf>,
+        /// Emit machine-readable JSON instead of a formatted table
+        #[arg(long)]
+        json: bool,
         /// One or more image files to analyze
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -362,68 +404,193 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Commands::Analyze { reference, files } => {
+        Commands::Chain {
+            inputs,
+            recipe,
+            out,
+        } => {
+            let raw_recipe = fs::read_to_string(&recipe)
+                .with_context(|| format!("failed to read chain recipe {}", recipe.display()))?;
+            let parsed = ChainRecipe::from_json(&raw_recipe)
+                .with_context(|| format!("invalid chain recipe {}", recipe.display()))?;
+
+            let files = collect_input_files(&inputs)?;
+            let batch = files.len() > 1 || inputs.iter().any(|p| p.is_dir());
+
+            for input in files {
+                let (img, _) = load_rgb_and_bytes(&input)?;
+                let steps = run_chain(&img, &parsed.ops)?;
+                let final_step = steps.last().expect("run_chain returns >= 1 step");
+                let out_path = if batch {
+                    let ext = final_step.frame.format.extension();
+                    out.join(format!("{}_chained.{}", file_stem_or_default(&input), ext))
+                } else {
+                    out.clone()
+                };
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                fs::write(&out_path, &final_step.frame.bytes)
+                    .with_context(|| format!("failed to write {}", out_path.display()))?;
+
+                println!(
+                    "Chain complete [{}] ({} ops) -> {}",
+                    input.display(),
+                    steps.len(),
+                    out_path.display()
+                );
+                for (idx, step) in steps.iter().enumerate() {
+                    println!(
+                        "  {:02}. {:<24} {}x{} | {:.2} KB | SSIM2 {}",
+                        idx + 1,
+                        step.label,
+                        step.report.width,
+                        step.report.height,
+                        step.report.file_bytes as f64 / 1024.0,
+                        step.cumulative_ssim2
+                            .map(|v| format!("{:.1}", v))
+                            .unwrap_or_else(|| "-".to_string()),
+                    );
+                }
+            }
+        }
+        Commands::Diff {
+            baseline,
+            target,
+            out,
+            gain,
+        } => {
+            let (base_img, _) = load_rgb_and_bytes(&baseline)?;
+            let (target_img, _) = load_rgb_and_bytes(&target)?;
+            let diff_img = compute_amplified_diff(&base_img, &target_img, gain);
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            diff_img
+                .save(&out)
+                .with_context(|| format!("failed to write diff image {}", out.display()))?;
+            println!(
+                "Diff map written [{} vs {}, gain={:.1}x] -> {} ({}x{})",
+                baseline.display(),
+                target.display(),
+                gain,
+                out.display(),
+                diff_img.width(),
+                diff_img.height()
+            );
+        }
+        Commands::Ela {
+            input,
+            out,
+            quality,
+            gain,
+        } => {
+            let (img, _) = load_rgb_and_bytes(&input)?;
+            let ela_img = compute_ela(&img, quality, gain)?;
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            ela_img
+                .save(&out)
+                .with_context(|| format!("failed to write ELA image {}", out.display()))?;
+            println!(
+                "ELA map written [{}, q={}, gain={:.1}x] -> {} ({}x{})",
+                input.display(),
+                quality,
+                gain,
+                out.display(),
+                ela_img.width(),
+                ela_img.height()
+            );
+        }
+        Commands::Analyze {
+            reference,
+            json,
+            files,
+        } => {
             let ref_img = match reference {
                 Some(ref_path) => Some(load_rgb_and_bytes(&ref_path)?.0),
                 None => None,
             };
 
-            println!(
-                "{:<26} {:>10} {:>7} {:>6} {:>6} {:>7} {:>5} {:>9} {:>6} {:>10} {:>6}  ENCODER",
-                "FILE",
-                "DIMS",
-                "KB",
-                "BPP",
-                "B/PX",
-                "qY/qC",
-                "SCAN",
-                "LAPLACIAN",
-                "BLK8",
-                "PEAK_BLK",
-                "SSIM2"
-            );
-            for path in files {
-                let (img, bytes) = load_rgb_and_bytes(&path)?;
-                let r = match &ref_img {
-                    Some(orig) => analyze_image_with_ref(&bytes, &img, orig),
-                    None => analyze_image(&bytes, &img),
-                };
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown");
-                let dims = format!("{}x{}", r.width, r.height);
-                let q_str = match (r.q_luma, r.q_chroma) {
-                    (Some(y), Some(c)) => format!("{}/{}", y, c),
-                    (Some(y), None) => format!("{}/-", y),
-                    _ => "-".to_string(),
-                };
-                let scan = match r.progressive {
-                    Some(true) => "prog",
-                    Some(false) => "base",
-                    None => "-",
-                };
-                let peak = format!("{:.2}@{}p", r.peak_blockiness, r.peak_block_period);
-                let ssim2 = r
-                    .ssimulacra2
-                    .map(|v| format!("{:.1}", v))
-                    .unwrap_or_else(|| "-".to_string());
-                let encoder = r.encoder_fingerprint.as_deref().unwrap_or("-");
+            if json {
+                let mut rows = Vec::with_capacity(files.len());
+                for path in files {
+                    let (img, bytes) = load_rgb_and_bytes(&path)?;
+                    let r = match &ref_img {
+                        Some(orig) => analyze_image_with_ref(&bytes, &img, orig),
+                        None => analyze_image(&bytes, &img),
+                    };
+                    rows.push(serde_json::json!({
+                        "file": path.display().to_string(),
+                        "report": r,
+                    }));
+                }
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            } else {
                 println!(
-                    "{:<26} {:>10} {:>7.1} {:>6.2} {:>6.2} {:>7} {:>5} {:>9.1} {:>6.2} {:>10} {:>6}  {}",
-                    name,
-                    dims,
-                    r.file_bytes as f64 / 1024.0,
-                    r.bpp,
-                    r.bytes_per_px,
-                    q_str,
-                    scan,
-                    r.laplacian_sharpness,
-                    r.blockiness,
-                    peak,
-                    ssim2,
-                    encoder,
+                    "{:<26} {:>10} {:>7} {:>6} {:>6} {:>7} {:>5} {:>9} {:>6} {:>10} {:>6}  ENCODER",
+                    "FILE",
+                    "DIMS",
+                    "KB",
+                    "BPP",
+                    "B/PX",
+                    "qY/qC",
+                    "SCAN",
+                    "LAPLACIAN",
+                    "BLK8",
+                    "PEAK_BLK",
+                    "SSIM2"
                 );
+                for path in files {
+                    let (img, bytes) = load_rgb_and_bytes(&path)?;
+                    let r = match &ref_img {
+                        Some(orig) => analyze_image_with_ref(&bytes, &img, orig),
+                        None => analyze_image(&bytes, &img),
+                    };
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown");
+                    let dims = format!("{}x{}", r.width, r.height);
+                    let q_str = match (r.q_luma, r.q_chroma) {
+                        (Some(y), Some(c)) => format!("{}/{}", y, c),
+                        (Some(y), None) => format!("{}/-", y),
+                        _ => "-".to_string(),
+                    };
+                    let scan = match r.progressive {
+                        Some(true) => "prog",
+                        Some(false) => "base",
+                        None => "-",
+                    };
+                    let peak = format!("{:.2}@{}p", r.peak_blockiness, r.peak_block_period);
+                    let ssim2 = r
+                        .ssimulacra2
+                        .map(|v| format!("{:.1}", v))
+                        .unwrap_or_else(|| "-".to_string());
+                    let encoder = r.encoder_fingerprint.as_deref().unwrap_or("-");
+                    println!(
+                        "{:<26} {:>10} {:>7.1} {:>6.2} {:>6.2} {:>7} {:>5} {:>9.1} {:>6.2} {:>10} {:>6}  {}",
+                        name,
+                        dims,
+                        r.file_bytes as f64 / 1024.0,
+                        r.bpp,
+                        r.bytes_per_px,
+                        q_str,
+                        scan,
+                        r.laplacian_sharpness,
+                        r.blockiness,
+                        peak,
+                        ssim2,
+                        encoder,
+                    );
+                }
             }
         }
         Commands::Profiles { json } => {
@@ -457,4 +624,54 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_chain_diff_ela_and_analyze_json_subcommands() {
+        let chain = Cli::try_parse_from([
+            "crust",
+            "chain",
+            "photo.jpg",
+            "--recipe",
+            "recipe.json",
+            "--out",
+            "out.jpg",
+        ])
+        .unwrap();
+        assert!(matches!(chain.command, Commands::Chain { .. }));
+
+        let diff = Cli::try_parse_from([
+            "crust", "diff", "orig.jpg", "proc.jpg", "--out", "diff.png", "--gain", "12.0",
+        ])
+        .unwrap();
+        assert!(matches!(diff.command, Commands::Diff { gain, .. } if (gain - 12.0).abs() < 1e-6));
+
+        let ela = Cli::try_parse_from([
+            "crust",
+            "ela",
+            "proc.jpg",
+            "--out",
+            "ela.png",
+            "--quality",
+            "85",
+            "--gain",
+            "20.0",
+        ])
+        .unwrap();
+        assert!(matches!(
+            ela.command,
+            Commands::Ela { quality: 85, gain, .. } if (gain - 20.0).abs() < 1e-6
+        ));
+
+        let analyze =
+            Cli::try_parse_from(["crust", "analyze", "--json", "a.jpg", "b.jpg"]).unwrap();
+        assert!(matches!(
+            analyze.command,
+            Commands::Analyze { json: true, .. }
+        ));
+    }
 }
