@@ -1,11 +1,87 @@
 use crust_core::{decode_image_bytes, CodecFormat, EncodedFrame, ForensicReport};
 pub use crust_core::{ChainOp as OpKind, ChainRecipe};
 use image::RgbImage;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompareTarget {
     Original,
     Previous,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedPreset {
+    pub name: String,
+    pub ops: Vec<OpKind>,
+}
+
+impl SavedPreset {
+    pub fn built_in_presets() -> Vec<Self> {
+        vec![
+            Self {
+                name: "2008 Forum Relic".to_string(),
+                ops: vec![OpKind::Route {
+                    profiles: vec!["mms_carrier".into(), "facebook_legacy".into()],
+                    seed: 200801,
+                }],
+            },
+            Self {
+                name: "Aunt's Facebook Repost".to_string(),
+                ops: vec![
+                    OpKind::Route {
+                        profiles: vec!["facebook_legacy".into(), "facebook_legacy".into()],
+                        seed: 201407,
+                    },
+                    OpKind::Fry {
+                        level: crust_core::FryLevel::Classic,
+                        seed: 201407,
+                    },
+                ],
+            },
+            Self {
+                name: "Android Group Chat".to_string(),
+                ops: vec![OpKind::Route {
+                    profiles: vec![
+                        "mms_carrier".into(),
+                        "whatsapp_standard".into(),
+                        "mms_carrier".into(),
+                    ],
+                    seed: 201903,
+                }],
+            },
+            Self {
+                name: "2025 Waxy CDN Crust".to_string(),
+                ops: vec![OpKind::Route {
+                    profiles: vec![
+                        "avif_cdn".into(),
+                        "discord_proxy".into(),
+                        "whatsapp_standard".into(),
+                    ],
+                    seed: 202501,
+                }],
+            },
+            Self {
+                name: "Nuclear Deep-Fry".to_string(),
+                ops: vec![
+                    OpKind::Caption {
+                        text: "BOTTOM TEXT".to_string(),
+                        style: crust_core::CaptionStyle::ImpactOverlay,
+                        font: crust_core::CaptionFont::Impact,
+                        size: crust_core::CaptionSize::Large,
+                        crop: crust_core::AspectCrop::Original,
+                    },
+                    OpKind::Fry {
+                        level: crust_core::FryLevel::DeepFried,
+                        seed: 666420,
+                    },
+                    OpKind::Fry {
+                        level: crust_core::FryLevel::LowRes,
+                        seed: 666421,
+                    },
+                ],
+            },
+        ]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -36,10 +112,13 @@ impl CompactFrame {
 pub struct HistoryOp {
     pub label: String,
     pub kind: OpKind,
+    pub enabled: bool,
     pub output: CompactFrame,
     pub report: ForensicReport,
     /// Optional cumulative SSIMULACRA2 against the original base image.
     pub cumulative_ssim2: Option<f64>,
+    /// Marginal SSIMULACRA2 delta caused by this step.
+    pub delta_ssim2: Option<f64>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -55,8 +134,17 @@ impl OpStack {
         self.cursor = 0;
     }
 
-    pub fn push(&mut self, op: HistoryOp) {
+    pub fn push(&mut self, mut op: HistoryOp) {
         self.ops.truncate(self.cursor);
+        let prev_ssim = self
+            .ops
+            .last()
+            .and_then(|p| p.cumulative_ssim2.or(p.report.ssimulacra2))
+            .unwrap_or(100.0);
+        let cur_ssim = op.cumulative_ssim2.or(op.report.ssimulacra2);
+        if op.delta_ssim2.is_none() {
+            op.delta_ssim2 = cur_ssim.map(|c| c - prev_ssim);
+        }
         self.ops.push(op);
         self.cursor = self.ops.len();
     }
@@ -118,11 +206,78 @@ impl OpStack {
     pub fn previous(&self) -> Option<&HistoryOp> {
         self.cursor.checked_sub(2).and_then(|i| self.ops.get(i))
     }
-}
 
-impl OpStack {
+    /// Toggle bypass on step at 0-based index `idx`.
+    pub fn toggle_bypass(&mut self, idx: usize) -> bool {
+        if let Some(op) = self.ops.get_mut(idx) {
+            op.enabled = !op.enabled;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move step at 0-based index `idx` up one slot.
+    pub fn move_up(&mut self, idx: usize) -> bool {
+        if idx > 0 && idx < self.ops.len() {
+            self.ops.swap(idx - 1, idx);
+            if self.cursor == idx + 1 {
+                self.cursor = idx;
+            } else if self.cursor == idx {
+                self.cursor = idx + 1;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move step at 0-based index `idx` down one slot.
+    pub fn move_down(&mut self, idx: usize) -> bool {
+        if idx + 1 < self.ops.len() {
+            self.ops.swap(idx, idx + 1);
+            if self.cursor == idx + 1 {
+                self.cursor = idx + 2;
+            } else if self.cursor == idx + 2 {
+                self.cursor = idx + 1;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove step at 0-based index `idx`.
+    pub fn remove(&mut self, idx: usize) -> bool {
+        if idx < self.ops.len() {
+            self.ops.remove(idx);
+            if self.cursor > self.ops.len() {
+                self.cursor = self.ops.len();
+            } else if self.cursor == idx + 1 {
+                self.cursor = idx;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns `(kind, enabled)` for every step in the chain.
+    pub fn chain_specs(&self) -> Vec<(OpKind, bool)> {
+        self.ops
+            .iter()
+            .map(|op| (op.kind.clone(), op.enabled))
+            .collect()
+    }
+
     pub fn to_chain_recipe(&self) -> ChainRecipe {
-        ChainRecipe::new(self.applied().iter().map(|op| op.kind.clone()).collect())
+        ChainRecipe::new(
+            self.applied()
+                .iter()
+                .filter(|op| op.enabled)
+                .map(|op| op.kind.clone())
+                .collect(),
+        )
     }
 }
 
@@ -141,9 +296,11 @@ mod tests {
                 level: FryLevel::Classic,
                 seed: 1,
             },
+            enabled: true,
             output: CompactFrame::from_encoded(&frame),
             report,
             cumulative_ssim2: None,
+            delta_ssim2: None,
         }
     }
 
@@ -172,6 +329,34 @@ mod tests {
     }
 
     #[test]
+    fn daw_chain_bypass_reorder_and_remove() {
+        let mut stack = OpStack::default();
+        stack.push(dummy_op("step1"));
+        stack.push(dummy_op("step2"));
+        stack.push(dummy_op("step3"));
+        assert_eq!(stack.cursor(), 3);
+
+        assert!(stack.toggle_bypass(1));
+        assert!(!stack.all()[1].enabled);
+        assert_eq!(stack.to_chain_recipe().ops.len(), 2);
+
+        assert!(stack.move_up(2));
+        assert_eq!(stack.all()[1].label, "step3");
+        assert_eq!(stack.all()[2].label, "step2");
+        assert_eq!(stack.cursor(), 2);
+
+        assert!(stack.move_down(1));
+        assert_eq!(stack.all()[2].label, "step3");
+        assert_eq!(stack.cursor(), 3);
+
+        assert!(stack.remove(1));
+        assert_eq!(stack.len(), 2);
+        assert_eq!(stack.all()[0].label, "step1");
+        assert_eq!(stack.all()[1].label, "step3");
+        assert_eq!(stack.cursor(), 2);
+    }
+
+    #[test]
     fn avif_chain_undo_redo_decodes_cleanly() {
         let base = image::RgbImage::from_pixel(64, 64, image::Rgb([90, 140, 210]));
         let fry = crust_core::run_fry(&base, FryLevel::Classic, 7).unwrap();
@@ -186,9 +371,11 @@ mod tests {
                 level: FryLevel::Classic,
                 seed: 7,
             },
+            enabled: true,
             output: CompactFrame::from_encoded(&fry.frame),
             report: fry.report,
             cumulative_ssim2: None,
+            delta_ssim2: None,
         });
         stack.push(HistoryOp {
             label: "Route (avif_cdn)".into(),
@@ -196,9 +383,11 @@ mod tests {
                 profiles: vec!["avif_cdn".into()],
                 seed: 7,
             },
+            enabled: true,
             output: CompactFrame::from_encoded(&avif_hop.frame),
             report: avif_hop.report.clone(),
             cumulative_ssim2: None,
+            delta_ssim2: None,
         });
 
         assert!(stack.undo());
@@ -223,9 +412,11 @@ mod tests {
                 profiles: vec!["whatsapp_standard".into(), "avif_cdn".into()],
                 seed: 42,
             },
+            enabled: true,
             output: CompactFrame::from_encoded(&frame),
             report,
             cumulative_ssim2: None,
+            delta_ssim2: None,
         });
 
         let recipe = stack.to_chain_recipe();

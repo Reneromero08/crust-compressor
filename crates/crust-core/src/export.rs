@@ -401,3 +401,118 @@ fn fit_into_box(img: &RgbImage, target_w: u32, target_h: u32) -> Result<RgbImage
     }
     Ok(canvas)
 }
+
+/// Renders a Swiss darkroom side-by-side Forensic Proof PNG (`ORIGINAL` | `PROCESSED`)
+/// with a calibrated dark footer strip containing SSIMULACRA2, dimensions, payload delta,
+/// quality, blockiness, and DNA recipe fingerprint.
+pub fn render_forensic_proof(
+    original: &RgbImage,
+    processed: &RgbImage,
+    orig_report: &ForensicReport,
+    proc_report: &ForensicReport,
+    dna_code: &str,
+) -> Result<RgbImage> {
+    let pad = 24u32;
+    let gap = 16u32;
+    let header_h = 34u32;
+    let footer_h = 74u32;
+    let tile_w = 560u32;
+    let aspect = (original.height() as f64 / original.width().max(1) as f64).clamp(0.4, 1.8);
+    let tile_h = ((tile_w as f64 * aspect).round() as u32).clamp(240, 720);
+
+    let total_w = pad * 2 + tile_w * 2 + gap;
+    let total_h = pad + header_h + tile_h + footer_h + pad;
+    let mut canvas = RgbImage::from_pixel(total_w, total_h, Rgb([5, 5, 5]));
+
+    // Draw subtle 1px panel frame around content
+    let orig_fit = fit_into_box(original, tile_w, tile_h)?;
+    let proc_fit = fit_into_box(processed, tile_w, tile_h)?;
+
+    let left_x = pad;
+    let right_x = pad + tile_w + gap;
+    let img_y = pad + header_h;
+
+    for (x, y, p) in orig_fit.enumerate_pixels() {
+        canvas.put_pixel(left_x + x, img_y + y, *p);
+    }
+    for (x, y, p) in proc_fit.enumerate_pixels() {
+        canvas.put_pixel(right_x + x, img_y + y, *p);
+    }
+
+    // Hairline divider above footer
+    let footer_y = img_y + tile_h + 14;
+    for x in pad..(total_w - pad) {
+        canvas.put_pixel(x, footer_y, Rgb([28, 28, 32]));
+    }
+
+    if let (Some(bold), Some(reg)) = (
+        crate::caption::embedded_bold_font(),
+        crate::caption::embedded_regular_font(),
+    ) {
+        use ab_glyph::PxScale;
+        crate::caption::draw_text_line(
+            &mut canvas,
+            &bold,
+            PxScale::from(14.0),
+            left_x as f32,
+            (pad + 8) as f32,
+            "ORIGINAL SOURCE",
+            [163, 163, 173],
+            None,
+        );
+        crate::caption::draw_text_line(
+            &mut canvas,
+            &bold,
+            PxScale::from(14.0),
+            right_x as f32,
+            (pad + 8) as f32,
+            "PROCESSED OUTPUT",
+            [157, 130, 214],
+            None,
+        );
+
+        let ssim = proc_report
+            .ssimulacra2
+            .map(|v| format!("{:.1}", v))
+            .unwrap_or_else(|| "—".to_string());
+        let q = proc_report
+            .q_luma
+            .map(|v| format!("Q{}", v))
+            .unwrap_or_else(|| "—".to_string());
+        let orig_kb = orig_report.file_bytes as f64 / 1024.0;
+        let proc_kb = proc_report.file_bytes as f64 / 1024.0;
+        let line1 = format!(
+            "CRUST v2.0 FORENSIC PROOF  ·  SSIM2 {}  ·  {}x{}  ·  {:.1} KB -> {:.1} KB  ·  {}  ·  BLOCK {:.2}",
+            ssim, proc_report.width, proc_report.height, orig_kb, proc_kb, q, proc_report.blockiness
+        );
+        crate::caption::draw_text_line(
+            &mut canvas,
+            &bold,
+            PxScale::from(15.0),
+            left_x as f32,
+            (footer_y + 12) as f32,
+            &line1,
+            [232, 232, 234],
+            None,
+        );
+
+        let short_dna: String = if dna_code.len() > 78 {
+            format!("{}...", &dna_code[..75])
+        } else {
+            dna_code.to_string()
+        };
+        let line2 = format!("DNA: {}", short_dna);
+        crate::caption::draw_text_line(
+            &mut canvas,
+            &reg,
+            PxScale::from(13.0),
+            left_x as f32,
+            (footer_y + 36) as f32,
+            &line2,
+            [104, 104, 115],
+            None,
+        );
+    }
+
+    Ok(canvas)
+}

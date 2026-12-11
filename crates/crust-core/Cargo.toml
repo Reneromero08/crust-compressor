@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ab_glyph.workspace = true
 anyhow.workspace = true
 avif-decode.workspace = true
 fast_image_resize.workspace = true

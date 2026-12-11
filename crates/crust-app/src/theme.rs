@@ -1,4 +1,4 @@
-//! Flat, minimalist Swiss theme: one sans-serif family, one accent, strict grid.
+//! Flat, minimalist Swiss darkroom theme: pure black/gray chrome, muted dark purple strictly for decay.
 
 use std::sync::Arc;
 
@@ -8,29 +8,36 @@ use egui::{
     RichText, Shadow, Stroke, TextStyle, Ui, Visuals,
 };
 
-pub const BG_CANVAS: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
-pub const BG_PANEL: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
-pub const BG_CONTROL: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
-pub const LINE: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x2e);
-pub const TEXT: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf0);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
-pub const TEXT_OFF: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
-pub const ACCENT: Color32 = Color32::from_rgb(0xe8, 0x9b, 0x2d);
-pub const ACCENT_INK: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
-pub const DANGER: Color32 = Color32::from_rgb(0xd9, 0x44, 0x3a);
+pub const BG_CANVAS: Color32 = Color32::from_rgb(0x05, 0x05, 0x05);
+pub const BG_PANEL: Color32 = Color32::from_rgb(0x0b, 0x0b, 0x0c);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(0x13, 0x13, 0x16);
+pub const BG_CONTROL: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x20);
+pub const LINE: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x20);
+pub const LINE_STRONG: Color32 = Color32::from_rgb(0x2d, 0x2d, 0x35);
+pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xea);
+pub const TEXT_MID: Color32 = Color32::from_rgb(0xa3, 0xa3, 0xad);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0x68, 0x68, 0x73);
+pub const TEXT_OFF: Color32 = Color32::from_rgb(0x44, 0x44, 0x4d);
+
+/// Muted dark purple reserved strictly for decay & degradation signals.
+pub const DECAY: Color32 = Color32::from_rgb(0x7e, 0x5f, 0xbf);
+pub const DECAY_TEXT: Color32 = Color32::from_rgb(0x9d, 0x82, 0xd6);
+pub const DECAY_MUTED: Color32 = Color32::from_rgba_premultiplied(0x1c, 0x15, 0x2a, 0xff);
+pub const DANGER: Color32 = Color32::from_rgb(0xc4, 0x4b, 0x4b);
 
 pub const FS: f32 = 12.0;
+pub const FS_SM: f32 = 10.5;
+pub const FS_HERO: f32 = 28.0;
 pub const WORDMARK_FS: f32 = 14.0;
 
 pub const TOP_BAR_H: f32 = 40.0;
-pub const HEADER_H: f32 = 32.0;
-pub const STATUS_H: f32 = 24.0;
-pub const FOOTER_H: f32 = 52.0;
-pub const RAIL_W: f32 = 240.0;
-pub const RAIL_W_COMPACT: f32 = 216.0;
-pub const INSPECTOR_W: f32 = 240.0;
-pub const INSPECTOR_BREAKPOINT: f32 = 1120.0;
-pub const TOP_BAR_COMPACT_BREAKPOINT: f32 = 1100.0;
+pub const BOTTOM_BAR_H: f32 = 38.0;
+pub const FOOTER_H: f32 = 50.0;
+pub const RAIL_W: f32 = 256.0;
+pub const RAIL_W_COMPACT: f32 = 224.0;
+pub const INSPECTOR_W: f32 = 272.0;
+pub const INSPECTOR_BREAKPOINT: f32 = 1080.0;
+pub const TOP_BAR_COMPACT_BREAKPOINT: f32 = 980.0;
 
 pub fn medium_family() -> FontFamily {
     FontFamily::Name("plex-medium".into())
@@ -42,6 +49,45 @@ pub fn bold_family() -> FontFamily {
 
 pub fn dim(text: impl Into<String>) -> RichText {
     RichText::new(text).size(FS).color(TEXT_DIM)
+}
+
+pub fn section_label(ui: &mut Ui, num: Option<&str>, title: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        if let Some(n) = num {
+            ui.label(
+                RichText::new(n)
+                    .size(FS_SM)
+                    .family(medium_family())
+                    .color(TEXT_OFF),
+            );
+        }
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .size(FS_SM)
+                .family(bold_family())
+                .color(TEXT_DIM),
+        );
+    });
+}
+
+/// Shows a rich Swiss explanation tooltip ONLY when Hover-Hint Mode is enabled.
+pub fn with_hint(response: Response, hints_enabled: bool, title: &str, body: &str) -> Response {
+    if hints_enabled {
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(240.0);
+            ui.label(
+                RichText::new(title)
+                    .size(11.0)
+                    .family(bold_family())
+                    .color(TEXT),
+            );
+            ui.add_space(2.0);
+            ui.label(RichText::new(body).size(11.0).color(TEXT_MID));
+        })
+    } else {
+        response
+    }
 }
 
 pub fn apply(ctx: &egui::Context) {
@@ -90,9 +136,10 @@ pub fn apply(ctx: &egui::Context) {
 
     let mut style = (*ctx.style()).clone();
     style.animation_time = 0.0;
-    style
-        .text_styles
-        .insert(TextStyle::Small, FontId::new(FS, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(FS_SM, FontFamily::Proportional),
+    );
     style
         .text_styles
         .insert(TextStyle::Body, FontId::new(FS, FontFamily::Proportional));
@@ -107,13 +154,13 @@ pub fn apply(ctx: &egui::Context) {
         .text_styles
         .insert(TextStyle::Heading, FontId::new(FS, medium_family()));
 
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(8.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+    style.spacing.button_padding = egui::vec2(8.0, 5.0);
     style.spacing.interact_size = egui::vec2(24.0, 24.0);
     style.spacing.icon_width = 12.0;
     style.spacing.icon_width_inner = 6.0;
     style.spacing.scroll = egui::style::ScrollStyle::thin();
-    style.spacing.scroll.bar_width = 6.0;
+    style.spacing.scroll.bar_width = 5.0;
     style.spacing.menu_margin = Margin::same(4);
     style.spacing.window_margin = Margin::ZERO;
 
@@ -121,21 +168,21 @@ pub fn apply(ctx: &egui::Context) {
     visuals.panel_fill = BG_PANEL;
     visuals.window_fill = BG_PANEL;
     visuals.extreme_bg_color = BG_CANVAS;
-    visuals.faint_bg_color = BG_CONTROL;
-    visuals.code_bg_color = BG_CONTROL;
+    visuals.faint_bg_color = BG_SURFACE;
+    visuals.code_bg_color = BG_SURFACE;
     visuals.window_corner_radius = CornerRadius::ZERO;
     visuals.menu_corner_radius = CornerRadius::ZERO;
     visuals.window_shadow = Shadow::NONE;
     visuals.popup_shadow = Shadow::NONE;
-    visuals.window_stroke = Stroke::new(1.0_f32, LINE);
+    visuals.window_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     visuals.window_highlight_topmost = false;
     visuals.selection.bg_fill = BG_CONTROL;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.hyperlink_color = ACCENT;
-    visuals.warn_fg_color = ACCENT;
+    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT);
+    visuals.hyperlink_color = DECAY_TEXT;
+    visuals.warn_fg_color = DECAY_TEXT;
     visuals.error_fg_color = DANGER;
     visuals.slider_trailing_fill = false;
-    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
+    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.4 };
     visuals.striped = false;
     visuals.indent_has_left_vline = false;
     visuals.collapsing_header_frame = false;
@@ -153,27 +200,27 @@ pub fn apply(ctx: &egui::Context) {
     visuals.widgets.inactive.bg_fill = BG_PANEL;
     visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_MID);
     visuals.widgets.inactive.corner_radius = CornerRadius::ZERO;
     visuals.widgets.inactive.expansion = 0.0;
 
     visuals.widgets.hovered.bg_fill = BG_CONTROL;
     visuals.widgets.hovered.weak_bg_fill = BG_CONTROL;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, LINE);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
     visuals.widgets.hovered.corner_radius = CornerRadius::ZERO;
     visuals.widgets.hovered.expansion = 0.0;
 
-    visuals.widgets.active.bg_fill = BG_CONTROL;
-    visuals.widgets.active.weak_bg_fill = BG_CONTROL;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.active.bg_fill = BG_SURFACE;
+    visuals.widgets.active.weak_bg_fill = BG_SURFACE;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
     visuals.widgets.active.corner_radius = CornerRadius::ZERO;
     visuals.widgets.active.expansion = 0.0;
 
-    visuals.widgets.open.bg_fill = BG_CONTROL;
-    visuals.widgets.open.weak_bg_fill = BG_CONTROL;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, LINE);
+    visuals.widgets.open.bg_fill = BG_SURFACE;
+    visuals.widgets.open.weak_bg_fill = BG_SURFACE;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT);
     visuals.widgets.open.corner_radius = CornerRadius::ZERO;
     visuals.widgets.open.expansion = 0.0;
@@ -182,59 +229,83 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-pub fn panel_header(ui: &mut Ui, title: &str) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HEADER_H), egui::Sense::hover());
-    ui.painter().text(
-        egui::pos2(rect.left() + 16.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::new(FS, medium_family()),
-        TEXT,
-    );
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0_f32, LINE),
-    );
-}
-
 pub fn toggle(ui: &mut Ui, active: bool, label: &str) -> Response {
     let text = RichText::new(label)
-        .size(FS)
+        .size(11.5)
         .color(if active { TEXT } else { TEXT_DIM });
     let fill = if active {
-        BG_CONTROL
+        BG_SURFACE
     } else {
         Color32::TRANSPARENT
     };
-    ui.add(
-        egui::Button::new(text)
-            .fill(fill)
-            .stroke(Stroke::new(1.0_f32, LINE)),
-    )
-}
-
-pub fn tab_toggle(ui: &mut Ui, active: bool, label: &str) -> Response {
-    let response = toggle(ui, active, label);
+    let stroke = if active {
+        Stroke::new(1.0_f32, LINE_STRONG)
+    } else {
+        Stroke::NONE
+    };
+    let resp = ui.add(egui::Button::new(text).fill(fill).stroke(stroke));
     if active {
         ui.painter().rect_filled(
             egui::Rect::from_min_max(
-                egui::pos2(response.rect.left(), response.rect.bottom() - 2.0),
-                response.rect.max,
+                egui::pos2(resp.rect.left(), resp.rect.bottom() - 1.5),
+                resp.rect.max,
             ),
             0.0,
-            ACCENT,
+            TEXT,
         );
     }
-    response
+    resp
 }
 
-pub fn accent_button(label: impl Into<String>, enabled: bool) -> egui::Button<'static> {
-    let (fill, ink) = if enabled {
-        (ACCENT, ACCENT_INK)
+pub fn decay_toggle(ui: &mut Ui, active: bool, label: &str) -> Response {
+    let text = RichText::new(label)
+        .size(11.5)
+        .color(if active { DECAY_TEXT } else { TEXT_DIM });
+    let fill = if active {
+        DECAY_MUTED
     } else {
-        (BG_CONTROL, TEXT_OFF)
+        Color32::TRANSPARENT
+    };
+    let stroke = if active {
+        Stroke::new(1.0_f32, DECAY)
+    } else {
+        Stroke::new(1.0_f32, LINE)
+    };
+    ui.add(egui::Button::new(text).fill(fill).stroke(stroke))
+}
+
+pub fn tab_toggle(ui: &mut Ui, active: bool, label: &str) -> Response {
+    let text = RichText::new(label)
+        .size(11.5)
+        .color(if active { TEXT } else { TEXT_MID });
+    let fill = if active {
+        BG_SURFACE
+    } else {
+        Color32::TRANSPARENT
+    };
+    let resp = ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::new(
+        1.0_f32,
+        if active { LINE_STRONG } else { LINE },
+    )));
+    if active {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(resp.rect.left(), resp.rect.bottom() - 1.5),
+                resp.rect.max,
+            ),
+            0.0,
+            TEXT,
+        );
+    }
+    resp
+}
+
+/// Quiet, authoritative darkroom CTA button (zero loud orange).
+pub fn primary_button(label: impl Into<String>, enabled: bool) -> egui::Button<'static> {
+    let (fill, ink, stroke) = if enabled {
+        (BG_SURFACE, TEXT, Stroke::new(1.0_f32, LINE_STRONG))
+    } else {
+        (BG_PANEL, TEXT_OFF, Stroke::new(1.0_f32, LINE))
     };
     egui::Button::new(
         RichText::new(label)
@@ -243,7 +314,7 @@ pub fn accent_button(label: impl Into<String>, enabled: bool) -> egui::Button<'s
             .color(ink),
     )
     .fill(fill)
-    .stroke(Stroke::NONE)
+    .stroke(stroke)
 }
 
 pub fn danger_button(label: impl Into<String>) -> egui::Button<'static> {
@@ -255,4 +326,39 @@ pub fn danger_button(label: impl Into<String>) -> egui::Button<'static> {
     )
     .fill(DANGER)
     .stroke(Stroke::NONE)
+}
+
+pub fn draw_hairline_badge(
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    align: Align2,
+    text: &str,
+    alpha: u8,
+) {
+    let font = FontId::new(10.0, bold_family());
+    let text_col = Color32::from_rgba_unmultiplied(TEXT_MID.r(), TEXT_MID.g(), TEXT_MID.b(), alpha);
+    let galley = painter.layout_no_wrap(text.to_string(), font, text_col);
+    let pad = egui::vec2(7.0, 3.0);
+    let size = galley.size() + pad * 2.0;
+    let rect = match align {
+        Align2::RIGHT_TOP => {
+            egui::Rect::from_min_size(egui::pos2(anchor.x - size.x, anchor.y), size)
+        }
+        _ => egui::Rect::from_min_size(anchor, size),
+    };
+    painter.rect_filled(
+        rect,
+        0.0,
+        Color32::from_rgba_unmultiplied(0x05, 0x05, 0x05, (alpha as f32 * 0.85) as u8),
+    );
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, (alpha as f32 * 0.14) as u8),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + pad, galley, text_col);
 }

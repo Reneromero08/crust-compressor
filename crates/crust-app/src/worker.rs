@@ -1,8 +1,10 @@
 use crate::history::{HistoryOp, OpKind};
 use crust_core::{
-    export_chain_bundle, export_lifecycle_bundle, export_route_bundle, run_fry_with_preview,
-    run_lifecycle_with_preview, run_route_with_preview, ChainStepOutput, EncodedFrame,
-    ExportSummary, ForensicReport, FryLevel, FryResult, LifecycleRun, RouteRun, Surface,
+    analyze_image_with_ref, apply_caption_bake, export_chain_bundle, export_lifecycle_bundle,
+    export_route_bundle, recompress_to_target_kb, roundtrip_png, run_fry_with_preview,
+    run_lifecycle_with_preview, run_route_with_preview, AspectCrop, CaptionFont, CaptionSize,
+    CaptionStyle, ChainStepOutput, EncodedFrame, ExportSummary, ForensicReport, FryLevel,
+    FryResult, LifecycleRun, RouteRun, Surface,
 };
 use image::RgbImage;
 use std::path::PathBuf;
@@ -10,12 +12,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 #[derive(Clone)]
 pub struct PreviewFrame {
     pub job_id: u64,
     pub current: usize,
     pub total: usize,
+    pub elapsed_ms: u64,
     pub label: String,
     pub rgb: Arc<RgbImage>,
     pub report: ForensicReport,
@@ -72,6 +76,15 @@ pub enum WorkerRequest {
         level: FryLevel,
         seed: u64,
     },
+    RunCaption {
+        job_id: u64,
+        image: RgbImage,
+        text: String,
+        style: CaptionStyle,
+        font: CaptionFont,
+        size: CaptionSize,
+        crop: AspectCrop,
+    },
     RunChain {
         job_id: u64,
         cancel: Arc<AtomicBool>,
@@ -101,6 +114,7 @@ pub enum WorkerResponse {
         job_id: u64,
         current: usize,
         total: usize,
+        elapsed_ms: u64,
         label: String,
     },
     Lifecycle {
@@ -114,6 +128,10 @@ pub enum WorkerResponse {
     Fry {
         job_id: u64,
         result: Result<FryResult, String>,
+    },
+    Caption {
+        job_id: u64,
+        result: Result<ChainStepResult, String>,
     },
     Chain {
         job_id: u64,
@@ -134,6 +152,7 @@ impl WorkerHandle {
 
         thread::spawn(move || {
             while let Ok(req) = req_rx.recv() {
+                let started = Instant::now();
                 let response = match req {
                     WorkerRequest::RunLifecycle {
                         job_id,
@@ -153,6 +172,7 @@ impl WorkerHandle {
                                     job_id,
                                     current,
                                     total,
+                                    elapsed_ms: started.elapsed().as_millis() as u64,
                                     label: label.to_string(),
                                 });
                                 ctx.request_repaint();
@@ -164,6 +184,7 @@ impl WorkerHandle {
                                         job_id,
                                         current,
                                         total,
+                                        elapsed_ms: started.elapsed().as_millis() as u64,
                                         label: format!("{} ({})", stage.platform, stage.date),
                                         rgb: Arc::new(stage.frame.rgb.clone()),
                                         report: stage.report.clone(),
@@ -196,6 +217,7 @@ impl WorkerHandle {
                                     job_id,
                                     current,
                                     total,
+                                    elapsed_ms: started.elapsed().as_millis() as u64,
                                     label: label.to_string(),
                                 });
                                 ctx.request_repaint();
@@ -207,6 +229,7 @@ impl WorkerHandle {
                                         job_id,
                                         current,
                                         total,
+                                        elapsed_ms: started.elapsed().as_millis() as u64,
                                         label: hop.label.clone(),
                                         rgb: Arc::new(hop.frame.rgb.clone()),
                                         report: hop.report.clone(),
@@ -239,6 +262,7 @@ impl WorkerHandle {
                                     job_id,
                                     current,
                                     total,
+                                    elapsed_ms: started.elapsed().as_millis() as u64,
                                     label: label.to_string(),
                                 });
                                 ctx.request_repaint();
@@ -250,6 +274,7 @@ impl WorkerHandle {
                                         job_id,
                                         current,
                                         total,
+                                        elapsed_ms: started.elapsed().as_millis() as u64,
                                         label: pass.label.clone(),
                                         rgb: Arc::new(pass.frame.rgb.clone()),
                                         report: pass.report.clone(),
@@ -260,6 +285,39 @@ impl WorkerHandle {
                         )
                         .map_err(|e| format!("{:#}", e));
                         WorkerResponse::Fry {
+                            job_id,
+                            result: res,
+                        }
+                    }
+                    WorkerRequest::RunCaption {
+                        job_id,
+                        image,
+                        text,
+                        style,
+                        font,
+                        size,
+                        crop,
+                    } => {
+                        let res = (|| -> anyhow::Result<ChainStepResult> {
+                            let baked = apply_caption_bake(&image, &text, style, font, size, crop);
+                            let frame = roundtrip_png(&baked)?;
+                            let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, &image);
+                            let kind = OpKind::Caption {
+                                text,
+                                style,
+                                font,
+                                size,
+                                crop,
+                            };
+                            Ok(ChainStepResult {
+                                label: kind.display_label(),
+                                kind,
+                                frame,
+                                report,
+                            })
+                        })()
+                        .map_err(|e| format!("{:#}", e));
+                        WorkerResponse::Caption {
                             job_id,
                             result: res,
                         }
@@ -275,6 +333,7 @@ impl WorkerHandle {
                             &image,
                             &ops,
                             job_id,
+                            started,
                             &cancel,
                             &preview_slot,
                             &res_tx,
@@ -344,10 +403,12 @@ impl WorkerHandle {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_chain_ops(
     initial: &RgbImage,
     ops: &[OpKind],
     job_id: u64,
+    started: Instant,
     cancel: &Arc<AtomicBool>,
     preview_slot: &PreviewSlot,
     res_tx: &Sender<WorkerResponse>,
@@ -371,6 +432,7 @@ fn run_chain_ops(
                             job_id,
                             current: cur,
                             total: tot,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
                             label: format!("Step {step_num}/{total_ops} · {label}"),
                         });
                         ctx.request_repaint();
@@ -382,6 +444,7 @@ fn run_chain_ops(
                                 job_id,
                                 current: cur,
                                 total: tot,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
                                 label: format!(
                                     "Step {step_num}/{total_ops} · {} ({})",
                                     stage.platform, stage.date
@@ -397,7 +460,7 @@ fn run_chain_ops(
                 let fin = run.final_stage();
                 current = fin.frame.rgb.clone();
                 out.push(ChainStepResult {
-                    label: format!("Lifecycle ({})", run.surface.as_str()),
+                    label: op.display_label(),
                     kind: op.clone(),
                     frame: fin.frame.clone(),
                     report: fin.report.clone(),
@@ -414,6 +477,7 @@ fn run_chain_ops(
                             job_id,
                             current: cur,
                             total: tot,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
                             label: format!("Step {step_num}/{total_ops} · {label}"),
                         });
                         ctx.request_repaint();
@@ -425,6 +489,7 @@ fn run_chain_ops(
                                 job_id,
                                 current: cur,
                                 total: tot,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
                                 label: format!("Step {step_num}/{total_ops} · {}", hop.label),
                                 rgb: Arc::new(hop.frame.rgb.clone()),
                                 report: hop.report.clone(),
@@ -437,7 +502,7 @@ fn run_chain_ops(
                 let fin = run.final_hop();
                 current = fin.frame.rgb.clone();
                 out.push(ChainStepResult {
-                    label: format!("Route ({} hops)", run.hops.len()),
+                    label: op.display_label(),
                     kind: op.clone(),
                     frame: fin.frame.clone(),
                     report: fin.report.clone(),
@@ -454,6 +519,7 @@ fn run_chain_ops(
                             job_id,
                             current: cur,
                             total: tot,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
                             label: format!("Step {step_num}/{total_ops} · {label}"),
                         });
                         ctx.request_repaint();
@@ -465,6 +531,7 @@ fn run_chain_ops(
                                 job_id,
                                 current: cur,
                                 total: tot,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
                                 label: format!("Step {step_num}/{total_ops} · {}", pass.label),
                                 rgb: Arc::new(pass.frame.rgb.clone()),
                                 report: pass.report.clone(),
@@ -476,10 +543,69 @@ fn run_chain_ops(
                 .map_err(|e| format!("{:#}", e))?;
                 current = res.frame.rgb.clone();
                 out.push(ChainStepResult {
-                    label: format!("Fry ({})", res.level.as_str()),
+                    label: op.display_label(),
                     kind: op.clone(),
                     frame: res.frame,
                     report: res.report,
+                });
+            }
+            OpKind::Caption {
+                text,
+                style,
+                font,
+                size,
+                crop,
+            } => {
+                let baked = apply_caption_bake(&current, text, *style, *font, *size, *crop);
+                let frame = roundtrip_png(&baked).map_err(|e| format!("{:#}", e))?;
+                let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, &current);
+                publish_preview(
+                    preview_slot,
+                    PreviewFrame {
+                        job_id,
+                        current: step_num,
+                        total: total_ops,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        label: format!("Step {step_num}/{total_ops} · {}", op.display_label()),
+                        rgb: Arc::new(frame.rgb.clone()),
+                        report: report.clone(),
+                    },
+                );
+                ctx.request_repaint();
+                current = frame.rgb.clone();
+                out.push(ChainStepResult {
+                    label: op.display_label(),
+                    kind: op.clone(),
+                    frame,
+                    report,
+                });
+            }
+            OpKind::TargetKb {
+                target_kb,
+                progressive,
+            } => {
+                let frame = recompress_to_target_kb(&current, *target_kb, *progressive)
+                    .map_err(|e| format!("{:#}", e))?;
+                let report = analyze_image_with_ref(&frame.bytes, &frame.rgb, &current);
+                publish_preview(
+                    preview_slot,
+                    PreviewFrame {
+                        job_id,
+                        current: step_num,
+                        total: total_ops,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        label: format!("Step {step_num}/{total_ops} · {}", op.display_label()),
+                        rgb: Arc::new(frame.rgb.clone()),
+                        report: report.clone(),
+                    },
+                );
+                ctx.request_repaint();
+                current = frame.rgb.clone();
+                out.push(ChainStepResult {
+                    label: op.display_label(),
+                    kind: op.clone(),
+                    frame,
+                    report,
                 });
             }
         }
@@ -501,6 +627,7 @@ mod tests {
             job_id,
             current: idx,
             total,
+            elapsed_ms: (idx as u64) * 12,
             label: format!("step {idx}/{total}"),
             rgb: Arc::new(enc.rgb),
             report,

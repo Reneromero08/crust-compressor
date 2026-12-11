@@ -487,3 +487,83 @@ pub fn compute_ela(current: &RgbImage, quality: u8, gain: f32) -> anyhow::Result
     let reencoded = crate::codec::roundtrip_jpeg(current, quality, false)?;
     Ok(compute_amplified_diff(current, &reencoded.rgb, gain))
 }
+
+/// Channel isolation modes for forensic inspection of luma vs 4:2:0 chroma artifacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChannelView {
+    #[default]
+    Rgb,
+    LumaY,
+    ChromaCbCr,
+}
+
+impl ChannelView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChannelView::Rgb => "RGB",
+            ChannelView::LumaY => "Y",
+            ChannelView::ChromaCbCr => "CbCr",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            ChannelView::Rgb => ChannelView::LumaY,
+            ChannelView::LumaY => ChannelView::ChromaCbCr,
+            ChannelView::ChromaCbCr => ChannelView::Rgb,
+        }
+    }
+}
+
+/// Extract an isolated BT.601 Luma (`Y`) or Chrominance (`CbCr` around neutral Y=128) view.
+pub fn extract_channel_view(img: &RgbImage, channel: ChannelView) -> RgbImage {
+    if matches!(channel, ChannelView::Rgb) {
+        return img.clone();
+    }
+    let (w, h) = img.dimensions();
+    let mut out = RgbImage::new(w, h);
+    for (o, p) in out.pixels_mut().zip(img.pixels()) {
+        let r = p[0] as f32;
+        let g = p[1] as f32;
+        let b = p[2] as f32;
+        match channel {
+            ChannelView::Rgb => *o = *p,
+            ChannelView::LumaY => {
+                let y = (0.299 * r + 0.587 * g + 0.114 * b)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                *o = image::Rgb([y, y, y]);
+            }
+            ChannelView::ChromaCbCr => {
+                let cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+                let cr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+                // Reconstruct RGB with flat Y=128 so 4:2:0 chroma blocking is immediately visible
+                let rr = (128.0 + 1.402 * cr).round().clamp(0.0, 255.0) as u8;
+                let gg = (128.0 - 0.344136 * cb - 0.714136 * cr)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let bb = (128.0 + 1.772 * cb).round().clamp(0.0, 255.0) as u8;
+                *o = image::Rgb([rr, gg, bb]);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn channel_isolation_extracts_luma_and_chroma() {
+        let img = RgbImage::from_pixel(8, 8, image::Rgb([220, 60, 40]));
+        let y_img = extract_channel_view(&img, ChannelView::LumaY);
+        let p = y_img.get_pixel(0, 0);
+        assert_eq!(p[0], p[1]);
+        assert_eq!(p[1], p[2]);
+
+        let c_img = extract_channel_view(&img, ChannelView::ChromaCbCr);
+        let cp = c_img.get_pixel(0, 0);
+        assert!(cp[0] > cp[2]);
+    }
+}

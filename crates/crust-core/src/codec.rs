@@ -361,3 +361,52 @@ pub fn roundtrip(
         CodecFormat::Png => roundtrip_png(img),
     }
 }
+
+/// Binary-search JPEG quality (`5..=92`) to fit the encoded payload under `target_kb` kilobytes.
+pub fn recompress_to_target_kb(
+    img: &RgbImage,
+    target_kb: u32,
+    progressive: bool,
+) -> Result<EncodedFrame> {
+    let budget = (target_kb.max(2) as usize) * 1024;
+    let mut lo: u8 = 5;
+    let mut hi: u8 = 92;
+    let mut best: Option<EncodedFrame> = None;
+
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let frame = roundtrip_jpeg(img, mid, progressive)?;
+        if frame.bytes.len() <= budget {
+            best = Some(frame);
+            if mid == 92 {
+                break;
+            }
+            lo = mid.saturating_add(1);
+        } else {
+            if mid <= 5 {
+                if best.is_none() {
+                    best = Some(frame);
+                }
+                break;
+            }
+            hi = mid.saturating_sub(1);
+        }
+    }
+
+    match best {
+        Some(f) => Ok(f),
+        None => roundtrip_jpeg(img, 5, progressive),
+    }
+}
+
+#[cfg(test)]
+mod target_kb_tests {
+    use super::*;
+
+    #[test]
+    fn target_kb_squeeze_respects_budget() {
+        let img = crate::caption::generate_sample_crust_image();
+        let squeezed = recompress_to_target_kb(&img, 25, false).expect("target kb");
+        assert!(squeezed.bytes.len() <= 25 * 1024);
+    }
+}

@@ -2,6 +2,21 @@
 
 All notable changes to `crust-compressor` are documented in this file.
 
+## [2.0.0] - 2026-12-11
+
+### Added
+- **Meme caption baker (initial):** caption styles, IBM Plex font/size options, aspect
+  crops, baked caption text, and a sample-image generator in `crust-core`.
+- **Forensic proof and channel views:** `render_forensic_proof`, `ChannelView`, and
+  expanded export/analyze support.
+- **Studio UI overhaul:** new canvas, panels, theme, history/worker wiring, and export
+  actions.
+
+### Changed
+- Workspace version 2.0.0; add `ab_glyph` for caption text rendering.
+
+---
+
 ## [1.7.0] - 2026-12-11
 
 ### Added

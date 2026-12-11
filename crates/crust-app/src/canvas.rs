@@ -1,4 +1,6 @@
-use egui::{Color32, FontFamily, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+use egui::{
+    Color32, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Vec2,
+};
 
 use crate::theme;
 
@@ -14,6 +16,7 @@ pub struct CanvasState {
     pub zoom: f32,
     pub pan: Vec2,
     pub split_compare: bool,
+    pub quad_mode: bool,
     pub split_ratio: f32,
     pub pixel_peep: bool,
     pub show_dct_grid: bool,
@@ -27,6 +30,7 @@ impl Default for CanvasState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             split_compare: false,
+            quad_mode: false,
             split_ratio: 0.5,
             pixel_peep: false,
             show_dct_grid: false,
@@ -44,43 +48,75 @@ impl CanvasState {
         self.dragging_split = false;
     }
 
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.zoom = (self.zoom * factor).clamp(0.15, 16.0);
+    }
+
+    /// Draws the darkroom stage (Normal, Split, or 2×2 Quad Audition).
+    /// Returns normalized `(u, v)` image coordinates ONLY when `alt_held` is true
+    /// and the pointer hovers over the image (opt-in Pixel Probe).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         ui: &mut egui::Ui,
         compare_tex: Option<&TextureHandle>,
         processed_tex: Option<&TextureHandle>,
+        diff_tex: Option<&TextureHandle>,
+        ela_tex: Option<&TextureHandle>,
         left_label: &str,
         right_label: &str,
-    ) {
+        flash_original: bool,
+        loupe_active: bool,
+        alt_held: bool,
+    ) -> Option<(f32, f32)> {
         let available = ui.available_rect_before_wrap();
         let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
 
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::BG_CANVAS);
 
-        let active_tex = processed_tex.or(compare_tex);
+        let active_tex = if flash_original {
+            compare_tex.or(processed_tex)
+        } else {
+            processed_tex.or(compare_tex)
+        };
         let Some(display_tex) = active_tex else {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Drop an image or click Open",
+                "Drop an image, paste (Ctrl/Cmd+V), click Open, or click Sample",
                 FontId::new(theme::FS, FontFamily::Proportional),
                 theme::TEXT_DIM,
             );
-            return;
+            return None;
         };
+
+        // 2×2 Quad Audition Mode (Original | Processed / Diff | ELA)
+        if self.quad_mode && !flash_original {
+            draw_quad_stage(
+                &painter,
+                rect,
+                compare_tex.unwrap_or(display_tex),
+                processed_tex.unwrap_or(display_tex),
+                diff_tex.unwrap_or(display_tex),
+                ela_tex.unwrap_or(display_tex),
+                left_label,
+                right_label,
+            );
+            return None;
+        }
 
         if response.hovered() {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 let factor = (1.0 + scroll * 0.0018).clamp(0.75, 1.35);
-                self.zoom = (self.zoom * factor).clamp(0.15, 16.0);
+                self.zoom_by(factor);
             }
         }
 
         let tex_size = display_tex.size_vec2();
         if tex_size.x <= 0.0 || tex_size.y <= 0.0 {
-            return;
+            return None;
         }
         let fit_scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y) * 0.96;
         let scaled_size = tex_size * fit_scale * self.zoom;
@@ -88,22 +124,27 @@ impl CanvasState {
         let img_rect = Rect::from_center_size(img_center, scaled_size);
 
         let divider_x = img_rect.left() + img_rect.width() * self.split_ratio;
-        let can_split = self.split_compare && compare_tex.is_some() && processed_tex.is_some();
+        let can_split = !flash_original
+            && self.split_compare
+            && compare_tex.is_some()
+            && processed_tex.is_some();
         let near_divider = can_split
             && response
                 .hover_pos()
-                .map(|p| (p.x - divider_x).abs() <= 26.0)
+                .map(|p| (p.x - divider_x).abs() <= 24.0)
                 .unwrap_or(false);
 
         if near_divider || (self.dragging_split && response.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else if alt_held && response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
 
         if response.drag_started() {
             self.dragging_split = can_split
                 && response
                     .interact_pointer_pos()
-                    .map(|p| (p.x - divider_x).abs() <= 26.0)
+                    .map(|p| (p.x - divider_x).abs() <= 24.0)
                     .unwrap_or(false);
         }
 
@@ -123,8 +164,12 @@ impl CanvasState {
         }
 
         let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+        let show_badges = response.hovered()
+            || self.dragging_split
+            || flash_original
+            || self.inspect_mode != InspectMode::Normal;
 
-        if self.split_compare {
+        if can_split {
             if let (Some(compare), Some(proc)) = (compare_tex, processed_tex) {
                 let split_x = img_rect.left() + img_rect.width() * self.split_ratio;
 
@@ -140,26 +185,47 @@ impl CanvasState {
                     Rect::from_min_max(Pos2::new(self.split_ratio, 0.0), Pos2::new(1.0, 1.0));
                 painter.image(proc.id(), right_rect, right_uv, Color32::WHITE);
 
+                // Swiss darkroom 1px white divider + centered 5x30 grab handle
                 painter.line_segment(
                     [
                         Pos2::new(split_x, img_rect.top()),
                         Pos2::new(split_x, img_rect.bottom()),
                     ],
-                    Stroke::new(2.0_f32, theme::ACCENT),
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 140)),
                 );
+                let handle_rect = Rect::from_center_size(
+                    Pos2::new(
+                        split_x,
+                        img_rect
+                            .center()
+                            .y
+                            .clamp(rect.top() + 24.0, rect.bottom() - 24.0),
+                    ),
+                    Vec2::new(5.0, 30.0),
+                );
+                painter.rect_filled(handle_rect, 0.0, theme::TEXT);
+                painter.rect_stroke(
+                    handle_rect,
+                    0.0,
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
+                    StrokeKind::Outside,
+                );
+
                 let visible = img_rect.intersect(rect);
-                if visible.width() >= 120.0 && visible.height() >= 32.0 {
-                    draw_split_badge(
+                if show_badges && visible.width() >= 120.0 && visible.height() >= 32.0 {
+                    theme::draw_hairline_badge(
                         &painter,
-                        Pos2::new(visible.left() + 8.0, visible.top() + 8.0),
+                        Pos2::new(visible.left() + 10.0, visible.top() + 10.0),
                         egui::Align2::LEFT_TOP,
                         left_label,
+                        230,
                     );
-                    draw_split_badge(
+                    theme::draw_hairline_badge(
                         &painter,
-                        Pos2::new(visible.right() - 8.0, visible.top() + 8.0),
+                        Pos2::new(visible.right() - 10.0, visible.top() + 10.0),
                         egui::Align2::RIGHT_TOP,
                         right_label,
+                        230,
                     );
                 }
             } else {
@@ -167,15 +233,36 @@ impl CanvasState {
             }
         } else {
             painter.image(display_tex.id(), img_rect, full_uv, Color32::WHITE);
+            let visible = img_rect.intersect(rect);
+            if show_badges && visible.width() >= 120.0 && visible.height() >= 32.0 {
+                if flash_original {
+                    theme::draw_hairline_badge(
+                        &painter,
+                        Pos2::new(visible.left() + 10.0, visible.top() + 10.0),
+                        egui::Align2::LEFT_TOP,
+                        "ORIGINAL (HOLD \\)",
+                        240,
+                    );
+                } else if self.inspect_mode != InspectMode::Normal {
+                    theme::draw_hairline_badge(
+                        &painter,
+                        Pos2::new(visible.right() - 10.0, visible.top() + 10.0),
+                        egui::Align2::RIGHT_TOP,
+                        right_label,
+                        240,
+                    );
+                }
+            }
         }
 
+        // 8x8 DCT block boundary grid
         if self.show_dct_grid && (fit_scale * self.zoom) >= 1.5 {
             let px_step_x = (img_rect.width() / tex_size.x) * 8.0;
             let px_step_y = (img_rect.height() / tex_size.y) * 8.0;
             if px_step_x >= 4.0 && px_step_y >= 4.0 {
                 let grid_stroke = Stroke::new(
                     1.0_f32,
-                    Color32::from_rgba_unmultiplied(0x55, 0x55, 0x55, 130),
+                    Color32::from_rgba_unmultiplied(0x9d, 0x82, 0xd6, 95),
                 );
                 let mut x = img_rect.left() + px_step_x;
                 while x < img_rect.right() {
@@ -205,24 +292,209 @@ impl CanvasState {
                 }
             }
         }
+
+        // Hold L -> 4x forensic loupe with 8x8 macroblock grid
+        if loupe_active {
+            if let Some(hover) = response.hover_pos() {
+                if img_rect.contains(hover) {
+                    let u = ((hover.x - img_rect.left()) / img_rect.width()).clamp(0.0, 1.0);
+                    let v = ((hover.y - img_rect.top()) / img_rect.height()).clamp(0.0, 1.0);
+                    draw_loupe(&painter, rect, hover, display_tex, tex_size, u, v);
+                }
+            }
+        }
+
+        // Opt-in Alt Pixel Probe (only active when Alt is held)
+        if alt_held {
+            if let Some(hover) = response.hover_pos() {
+                if img_rect.contains(hover) {
+                    let u = ((hover.x - img_rect.left()) / img_rect.width()).clamp(0.0, 1.0);
+                    let v = ((hover.y - img_rect.top()) / img_rect.height()).clamp(0.0, 1.0);
+                    let cross = Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(0x9d, 0x82, 0xd6, 200),
+                    );
+                    painter.line_segment(
+                        [
+                            Pos2::new(hover.x - 8.0, hover.y),
+                            Pos2::new(hover.x + 8.0, hover.y),
+                        ],
+                        cross,
+                    );
+                    painter.line_segment(
+                        [
+                            Pos2::new(hover.x, hover.y - 8.0),
+                            Pos2::new(hover.x, hover.y + 8.0),
+                        ],
+                        cross,
+                    );
+                    return Some((u, v));
+                }
+            }
+        }
+
+        None
     }
 }
 
-fn draw_split_badge(painter: &egui::Painter, anchor: Pos2, align: egui::Align2, text: &str) {
-    let font = FontId::new(theme::FS, FontFamily::Proportional);
-    let galley = painter.layout_no_wrap(text.to_string(), font, theme::TEXT);
-    let pad = Vec2::new(6.0, 3.0);
-    let size = galley.size() + pad * 2.0;
-    let rect = match align {
-        egui::Align2::RIGHT_TOP => {
-            Rect::from_min_size(Pos2::new(anchor.x - size.x, anchor.y), size)
+#[allow(clippy::too_many_arguments)]
+fn draw_quad_stage(
+    painter: &egui::Painter,
+    rect: Rect,
+    orig: &TextureHandle,
+    proc_tex: &TextureHandle,
+    diff: &TextureHandle,
+    ela: &TextureHandle,
+    left_label: &str,
+    right_label: &str,
+) {
+    let pad = 8.0_f32;
+    let gap = 6.0_f32;
+    let cell_w = ((rect.width() - pad * 2.0 - gap) * 0.5).max(40.0);
+    let cell_h = ((rect.height() - pad * 2.0 - gap) * 0.5).max(40.0);
+    let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+
+    let cells = [
+        (0, 0, orig, left_label),
+        (1, 0, proc_tex, right_label),
+        (0, 1, diff, "DIFF"),
+        (1, 1, ela, "ELA"),
+    ];
+
+    for (col, row, tex, label) in cells {
+        let cell_rect = Rect::from_min_size(
+            Pos2::new(
+                rect.left() + pad + col as f32 * (cell_w + gap),
+                rect.top() + pad + row as f32 * (cell_h + gap),
+            ),
+            Vec2::new(cell_w, cell_h),
+        );
+        painter.rect_filled(cell_rect, 0.0, theme::BG_PANEL);
+        let ts = tex.size_vec2();
+        if ts.x > 0.0 && ts.y > 0.0 {
+            let s = (cell_rect.width() / ts.x).min(cell_rect.height() / ts.y) * 0.96;
+            let fitted = Rect::from_center_size(cell_rect.center(), ts * s);
+            painter.image(tex.id(), fitted, full_uv, Color32::WHITE);
         }
-        _ => Rect::from_min_size(anchor, size),
-    };
-    painter.rect_filled(
-        rect,
-        0.0,
-        Color32::from_rgba_unmultiplied(0x11, 0x11, 0x11, 215),
+        painter.rect_stroke(
+            cell_rect,
+            0.0,
+            Stroke::new(1.0_f32, theme::LINE),
+            StrokeKind::Inside,
+        );
+        theme::draw_hairline_badge(
+            painter,
+            Pos2::new(cell_rect.left() + 6.0, cell_rect.top() + 6.0),
+            egui::Align2::LEFT_TOP,
+            label,
+            225,
+        );
+    }
+}
+
+fn draw_loupe(
+    painter: &egui::Painter,
+    stage_rect: Rect,
+    cursor: Pos2,
+    tex: &TextureHandle,
+    tex_size: Vec2,
+    u: f32,
+    v: f32,
+) {
+    let loupe_size = 144.0_f32;
+    let src_span_px = 36.0_f32;
+    let half_u = (src_span_px * 0.5 / tex_size.x).clamp(0.002, 0.5);
+    let half_v = (src_span_px * 0.5 / tex_size.y).clamp(0.002, 0.5);
+
+    let u0 = (u - half_u).clamp(0.0, (1.0 - half_u * 2.0).max(0.0));
+    let v0 = (v - half_v).clamp(0.0, (1.0 - half_v * 2.0).max(0.0));
+    let u1 = (u0 + half_u * 2.0).min(1.0);
+    let v1 = (v0 + half_v * 2.0).min(1.0);
+
+    let mut pos = Pos2::new(cursor.x + 18.0, cursor.y - loupe_size - 18.0);
+    if pos.x + loupe_size > stage_rect.right() - 8.0 {
+        pos.x = cursor.x - loupe_size - 18.0;
+    }
+    if pos.y < stage_rect.top() + 8.0 {
+        pos.y = cursor.y + 18.0;
+    }
+    pos.x = pos.x.clamp(
+        stage_rect.left() + 8.0,
+        stage_rect.right() - loupe_size - 8.0,
     );
-    painter.galley(rect.min + pad, galley, theme::TEXT);
+    pos.y = pos.y.clamp(
+        stage_rect.top() + 8.0,
+        stage_rect.bottom() - loupe_size - 8.0,
+    );
+
+    let loupe_rect = Rect::from_min_size(pos, Vec2::splat(loupe_size));
+    painter.rect_filled(loupe_rect, 0.0, theme::BG_CANVAS);
+    painter.image(
+        tex.id(),
+        loupe_rect,
+        Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1)),
+        Color32::WHITE,
+    );
+
+    // 8x8 macroblock grid inside the loupe
+    let px_start_x = u0 * tex_size.x;
+    let px_end_x = u1 * tex_size.x;
+    let px_start_y = v0 * tex_size.y;
+    let px_end_y = v1 * tex_size.y;
+    let grid_stroke = Stroke::new(
+        1.0_f32,
+        Color32::from_rgba_unmultiplied(0x9d, 0x82, 0xd6, 115),
+    );
+
+    let mut gx = (px_start_x / 8.0).ceil() * 8.0;
+    while gx < px_end_x {
+        let frac = (gx - px_start_x) / (px_end_x - px_start_x).max(0.001);
+        let sx = loupe_rect.left() + frac * loupe_size;
+        painter.line_segment(
+            [
+                Pos2::new(sx, loupe_rect.top()),
+                Pos2::new(sx, loupe_rect.bottom()),
+            ],
+            grid_stroke,
+        );
+        gx += 8.0;
+    }
+    let mut gy = (px_start_y / 8.0).ceil() * 8.0;
+    while gy < px_end_y {
+        let frac = (gy - px_start_y) / (px_end_y - px_start_y).max(0.001);
+        let sy = loupe_rect.top() + frac * loupe_size;
+        painter.line_segment(
+            [
+                Pos2::new(loupe_rect.left(), sy),
+                Pos2::new(loupe_rect.right(), sy),
+            ],
+            grid_stroke,
+        );
+        gy += 8.0;
+    }
+
+    let c = loupe_rect.center();
+    let cross = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 160));
+    painter.line_segment(
+        [Pos2::new(c.x - 6.0, c.y), Pos2::new(c.x + 6.0, c.y)],
+        cross,
+    );
+    painter.line_segment(
+        [Pos2::new(c.x, c.y - 6.0), Pos2::new(c.x, c.y + 6.0)],
+        cross,
+    );
+
+    painter.rect_stroke(
+        loupe_rect,
+        0.0,
+        Stroke::new(1.0_f32, theme::LINE_STRONG),
+        StrokeKind::Outside,
+    );
+    theme::draw_hairline_badge(
+        painter,
+        Pos2::new(loupe_rect.left() + 4.0, loupe_rect.top() + 4.0),
+        egui::Align2::LEFT_TOP,
+        "4× LOUPE",
+        220,
+    );
 }
