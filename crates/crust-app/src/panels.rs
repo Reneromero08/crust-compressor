@@ -1,5 +1,12 @@
 use crust_core::{all_profiles, ForensicReport, FryLevel, LifecycleRun, RouteRun, Surface};
-use egui::{Color32, RichText, Ui};
+use egui::{
+    Align2, Color32, FontFamily, FontId, Frame, Label, Margin, Rect, Response, RichText, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
+};
+
+use crate::history::OpStack;
+use crate::theme;
+use crate::theme::{ACCENT, BG_CONTROL, BG_PANEL, DANGER, FS, LINE, TEXT, TEXT_DIM, TEXT_OFF};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
@@ -18,6 +25,7 @@ pub enum SidebarAction {
     RouteScrubChanged,
     SaveRoutePreset,
     LoadRoutePreset,
+    JumpTo(usize),
 }
 
 pub struct SidebarParams<'a> {
@@ -34,304 +42,426 @@ pub struct SidebarParams<'a> {
     pub has_image: bool,
     pub busy: bool,
     pub progress: Option<&'a (usize, usize, String)>,
+    pub history: &'a OpStack,
 }
 
 pub fn draw_left_sidebar(ui: &mut Ui, p: SidebarParams<'_>) -> SidebarAction {
+    let SidebarParams {
+        mode,
+        surface,
+        seed,
+        route_hops,
+        selected_profile_idx,
+        fry_level,
+        lifecycle_run,
+        scrub_stage,
+        route_run,
+        route_scrub_hop,
+        has_image,
+        busy,
+        progress,
+        history,
+    } = p;
+
     let mut action = SidebarAction::None;
+    let mode_now = *mode;
+    let can_apply =
+        has_image && !busy && (!matches!(mode_now, AppMode::CustomRoute) || !route_hops.is_empty());
 
-    ui.heading("Add Operation");
-    ui.label(
-        RichText::new("Configure one step, then apply it to the chain.")
-            .small()
-            .weak(),
-    );
-    ui.horizontal(|ui| {
-        ui.selectable_value(p.mode, AppMode::Lifecycle, "Lifecycle");
-        ui.selectable_value(p.mode, AppMode::CustomRoute, "Route");
-        ui.selectable_value(p.mode, AppMode::DeepFry, "Deep-Fry");
-    });
-    ui.separator();
-
-    match *p.mode {
-        AppMode::Lifecycle => {
-            ui.label(RichText::new("Surface").strong());
-            ui.radio_value(p.surface, Surface::Natural, "Natural (420px cache)");
-            ui.radio_value(p.surface, Surface::Medium, "Medium (700px q35)");
-
-            ui.add_space(8.0);
-            draw_advanced_seed(ui, p.seed);
-
-            ui.add_space(10.0);
-            let clicked = ui
-                .add_enabled_ui(p.has_image && !p.busy, |ui| {
-                    ui.add_sized(
-                        [ui.available_width(), 34.0],
-                        primary_button("Apply Lifecycle"),
-                    )
-                })
-                .inner
-                .clicked();
-            if clicked {
-                action = SidebarAction::RunLifecycle;
-            }
-            if p.busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    if ui.button("Cancel").clicked() {
-                        action = SidebarAction::Cancel;
-                    }
-                });
-            }
-            draw_progress_bar(ui, p.busy, p.progress);
-
-            if let Some(run) = p.lifecycle_run {
-                ui.add_space(12.0);
-                ui.separator();
-                ui.label(RichText::new("Timeline Scrubber (← / →)").strong());
-                let max_stage = run.stages.len();
-                let resp = ui.add(egui::Slider::new(p.scrub_stage, 0..=max_stage).text("Stage"));
-                if resp.changed() {
-                    action = SidebarAction::LifecycleScrubChanged;
+    // The single primary action is pinned to the bottom of the rail.
+    let footer = egui::TopBottomPanel::bottom("operation_footer")
+        .exact_height(theme::FOOTER_H)
+        .frame(
+            Frame::new()
+                .fill(BG_PANEL)
+                .inner_margin(Margin::symmetric(16, 6)),
+        )
+        .show_inside(ui, |ui| {
+            if busy {
+                let frac = progress
+                    .map(|(cur, total, _)| (*cur as f32 / (*total).max(1) as f32).clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(rect, 0.0, LINE);
+                painter.rect_filled(
+                    Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height())),
+                    0.0,
+                    ACCENT,
+                );
+                if ui
+                    .add_sized([ui.available_width(), 36.0], theme::danger_button("Cancel"))
+                    .clicked()
+                {
+                    action = SidebarAction::Cancel;
                 }
+            } else {
+                ui.add_space(2.0);
+                let label = match mode_now {
+                    AppMode::Lifecycle => "Apply Lifecycle",
+                    AppMode::CustomRoute => "Apply Route",
+                    AppMode::DeepFry => "Apply Deep-Fry",
+                };
+                let response = ui.add_sized(
+                    [ui.available_width(), 36.0],
+                    theme::accent_button(label, can_apply),
+                );
+                if can_apply && response.clicked() {
+                    action = match mode_now {
+                        AppMode::Lifecycle => SidebarAction::RunLifecycle,
+                        AppMode::CustomRoute => SidebarAction::RunRoute,
+                        AppMode::DeepFry => SidebarAction::RunFry,
+                    };
+                }
+            }
+        });
+    ui.painter().hline(
+        footer.response.rect.x_range(),
+        footer.response.rect.top() + 0.5,
+        Stroke::new(1.0_f32, LINE),
+    );
 
-                if *p.scrub_stage == 0 {
-                    ui.label(
-                        RichText::new("00 • Original Source")
-                            .small()
-                            .color(Color32::LIGHT_GRAY),
-                    );
-                } else if let Some(st) = run.stages.get(*p.scrub_stage - 1) {
-                    ui.label(
-                        RichText::new(format!("{:02} • {} — {}", st.index, st.date, st.platform))
-                            .strong(),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{}×{} • q{} ({})",
-                            st.report.width,
-                            st.report.height,
-                            st.effective_quality,
-                            if st.progressive {
+    Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+        mode_selector(ui, mode);
+        ui.add_space(8.0);
+
+        match *mode {
+            AppMode::Lifecycle => {
+                ui.label(theme::dim("Surface"));
+                ui.radio_value(surface, Surface::Natural, "Natural (420px cache)");
+                ui.radio_value(surface, Surface::Medium, "Medium (700px q35)");
+
+                if let Some(run) = lifecycle_run {
+                    ui.add_space(8.0);
+                    let max_stage = run.stages.len();
+                    if scrubber(ui, "Stage", scrub_stage, max_stage) {
+                        action = SidebarAction::LifecycleScrubChanged;
+                    }
+                    if *scrub_stage == 0 {
+                        ui.label(theme::dim("00 · Original source"));
+                    } else if let Some(stage) = run.stages.get(*scrub_stage - 1) {
+                        ui.label(theme::dim(format!(
+                            "{:02} · {} — {}",
+                            stage.index, stage.date, stage.platform
+                        )));
+                        ui.label(theme::dim(format!(
+                            "{}×{} · q{} ({})",
+                            stage.report.width,
+                            stage.report.height,
+                            stage.effective_quality,
+                            if stage.progressive {
                                 "progressive"
                             } else {
                                 "baseline"
                             }
-                        ))
-                        .small()
-                        .color(Color32::LIGHT_GRAY),
-                    );
+                        )));
+                    }
                 }
             }
-        }
-        AppMode::CustomRoute => {
-            let profiles = all_profiles();
-            if *p.selected_profile_idx >= profiles.len() {
-                *p.selected_profile_idx = 0;
-            }
-            ui.label(RichText::new("Add Platform Hop").strong());
-            egui::ComboBox::from_id_salt("profile_picker")
-                .width(248.0)
-                .selected_text(&profiles[*p.selected_profile_idx].label)
-                .show_ui(ui, |ui| {
-                    for (idx, prof) in profiles.iter().enumerate() {
-                        ui.selectable_value(p.selected_profile_idx, idx, &prof.label);
+            AppMode::CustomRoute => {
+                let profiles = all_profiles();
+                if *selected_profile_idx >= profiles.len() {
+                    *selected_profile_idx = 0;
+                }
+                ui.label(theme::dim("Platform"));
+                egui::ComboBox::from_id_salt("profile_picker")
+                    .width(ui.available_width())
+                    .selected_text(profiles[*selected_profile_idx].label.clone())
+                    .show_ui(ui, |ui| {
+                        for (idx, prof) in profiles.iter().enumerate() {
+                            ui.selectable_value(selected_profile_idx, idx, &prof.label);
+                        }
+                    });
+                if ui
+                    .add_sized([ui.available_width(), 24.0], egui::Button::new("Add Hop"))
+                    .clicked()
+                {
+                    route_hops.push(profiles[*selected_profile_idx].id.clone());
+                }
+                ui.horizontal(|ui| {
+                    let half = (ui.available_width() - 8.0) / 2.0;
+                    if ui
+                        .add_sized([half, 24.0], egui::Button::new("Save JSON"))
+                        .clicked()
+                    {
+                        action = SidebarAction::SaveRoutePreset;
+                    }
+                    if ui
+                        .add_sized([half, 24.0], egui::Button::new("Load JSON"))
+                        .clicked()
+                    {
+                        action = SidebarAction::LoadRoutePreset;
                     }
                 });
-            ui.horizontal(|ui| {
-                if ui.button("+ Add Hop").clicked() {
-                    p.route_hops
-                        .push(profiles[*p.selected_profile_idx].id.clone());
-                }
-                if ui.button("Save JSON…").clicked() {
-                    action = SidebarAction::SaveRoutePreset;
-                }
-                if ui.button("Load JSON…").clicked() {
-                    action = SidebarAction::LoadRoutePreset;
-                }
-            });
 
-            ui.add_space(8.0);
-            ui.label(RichText::new("Active Route").strong());
-            let mut move_up = None;
-            let mut move_down = None;
-            let mut remove_idx = None;
+                ui.add_space(8.0);
+                ui.label(theme::dim("Route"));
+                let mut move_up = None;
+                let mut move_down = None;
+                let mut remove_idx = None;
 
-            egui::ScrollArea::vertical()
-                .max_height(190.0)
-                .show(ui, |ui| {
-                    if p.route_hops.is_empty() {
-                        ui.label(RichText::new("No hops added yet.").weak());
-                    }
-                    for (i, hop_id) in p.route_hops.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{}. {}", i + 1, hop_id));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("×").clicked() {
-                                        remove_idx = Some(i);
+                if route_hops.is_empty() {
+                    ui.label(theme::dim("No hops."));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("route_hops")
+                        .max_height(144.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (i, hop_id) in route_hops.iter().enumerate() {
+                                let row_width = ui.available_width();
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [row_width - 88.0, 24.0],
+                                        Label::new(
+                                            RichText::new(format!("{}. {}", i + 1, hop_id))
+                                                .size(FS)
+                                                .color(TEXT_DIM),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if ui
+                                        .add_sized([24.0, 24.0], egui::Button::new("↑"))
+                                        .on_hover_text("Move up")
+                                        .clicked()
+                                        && i > 0
+                                    {
+                                        move_up = Some(i);
                                     }
-                                    if i + 1 < p.route_hops.len() && ui.small_button("↓").clicked()
+                                    if ui
+                                        .add_sized([24.0, 24.0], egui::Button::new("↓"))
+                                        .on_hover_text("Move down")
+                                        .clicked()
+                                        && i + 1 < route_hops.len()
                                     {
                                         move_down = Some(i);
                                     }
-                                    if i > 0 && ui.small_button("↑").clicked() {
-                                        move_up = Some(i);
+                                    if ui
+                                        .add_sized([24.0, 24.0], egui::Button::new("×"))
+                                        .on_hover_text("Remove hop")
+                                        .clicked()
+                                    {
+                                        remove_idx = Some(i);
                                     }
-                                },
-                            );
+                                });
+                            }
                         });
-                    }
-                });
-
-            if let Some(i) = move_up {
-                p.route_hops.swap(i - 1, i);
-            }
-            if let Some(i) = move_down {
-                p.route_hops.swap(i, i + 1);
-            }
-            if let Some(i) = remove_idx {
-                p.route_hops.remove(i);
-            }
-
-            ui.add_space(8.0);
-            draw_advanced_seed(ui, p.seed);
-
-            ui.add_space(10.0);
-            let can_run = p.has_image && !p.busy && !p.route_hops.is_empty();
-            let label = format!("Apply Route ({} hops)", p.route_hops.len());
-            let clicked = ui
-                .add_enabled_ui(can_run, |ui| {
-                    ui.add_sized([ui.available_width(), 34.0], primary_button(label))
-                })
-                .inner
-                .clicked();
-            if clicked {
-                action = SidebarAction::RunRoute;
-            }
-            if p.busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    if ui.button("Cancel").clicked() {
-                        action = SidebarAction::Cancel;
-                    }
-                });
-            }
-            draw_progress_bar(ui, p.busy, p.progress);
-
-            if let Some(run) = p.route_run {
-                ui.add_space(12.0);
-                ui.separator();
-                ui.label(RichText::new("Route Hop Scrubber (← / →)").strong());
-                let max_hop = run.hops.len();
-                let resp = ui.add(egui::Slider::new(p.route_scrub_hop, 0..=max_hop).text("Hop"));
-                if resp.changed() {
-                    action = SidebarAction::RouteScrubChanged;
                 }
 
-                if *p.route_scrub_hop == 0 {
-                    ui.label(
-                        RichText::new("00 • Original Source")
-                            .small()
-                            .color(Color32::LIGHT_GRAY),
-                    );
-                } else if let Some(hop) = run.hops.get(*p.route_scrub_hop - 1) {
-                    ui.label(
-                        RichText::new(format!("{:02} • {}", hop.hop_index, hop.label)).strong(),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{}×{} • {} q{}",
+                if let Some(i) = move_up {
+                    route_hops.swap(i - 1, i);
+                }
+                if let Some(i) = move_down {
+                    route_hops.swap(i, i + 1);
+                }
+                if let Some(i) = remove_idx {
+                    route_hops.remove(i);
+                }
+
+                if let Some(run) = route_run {
+                    ui.add_space(8.0);
+                    let max_hop = run.hops.len();
+                    if scrubber(ui, "Hop", route_scrub_hop, max_hop) {
+                        action = SidebarAction::RouteScrubChanged;
+                    }
+                    if *route_scrub_hop == 0 {
+                        ui.label(theme::dim("00 · Original source"));
+                    } else if let Some(hop) = run.hops.get(*route_scrub_hop - 1) {
+                        ui.label(theme::dim(format!("{:02} · {}", hop.hop_index, hop.label)));
+                        ui.label(theme::dim(format!(
+                            "{}×{} · {} q{}",
                             hop.report.width,
                             hop.report.height,
                             hop.frame.format.extension().to_uppercase(),
                             hop.frame.quality
-                        ))
-                        .small()
-                        .color(Color32::LIGHT_GRAY),
-                    );
+                        )));
+                    }
                 }
             }
-        }
-        AppMode::DeepFry => {
-            ui.label(RichText::new("Deep-Fry Preset").strong());
-            ui.radio_value(p.fry_level, FryLevel::Classic, "Classic (1080px Nearest)");
-            ui.radio_value(
-                p.fry_level,
-                FryLevel::DeepFried,
-                "Deep-Fried (1000px + Noise)",
-            );
-            ui.radio_value(p.fry_level, FryLevel::LowRes, "Low-Res (900px q20)");
-
-            ui.add_space(8.0);
-            draw_advanced_seed(ui, p.seed);
-
-            ui.add_space(10.0);
-            let clicked = ui
-                .add_enabled_ui(p.has_image && !p.busy, |ui| {
-                    ui.add_sized(
-                        [ui.available_width(), 34.0],
-                        primary_button("Apply Deep-Fry"),
-                    )
-                })
-                .inner
-                .clicked();
-            if clicked {
-                action = SidebarAction::RunFry;
+            AppMode::DeepFry => {
+                ui.label(theme::dim("Preset"));
+                ui.radio_value(fry_level, FryLevel::Classic, "Classic (1080px nearest)");
+                ui.radio_value(
+                    fry_level,
+                    FryLevel::DeepFried,
+                    "Deep-Fried (1000px + noise)",
+                );
+                ui.radio_value(fry_level, FryLevel::LowRes, "Low-Res (900px q20)");
             }
-            if p.busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    if ui.button("Cancel").clicked() {
-                        action = SidebarAction::Cancel;
-                    }
-                });
-            }
-            draw_progress_bar(ui, p.busy, p.progress);
         }
-    }
+
+        ui.add_space(8.0);
+        seed_row(ui, seed);
+        ui.add_space(16.0);
+        divider(ui);
+        ui.add_space(12.0);
+        ui.label(theme::dim("Chain"));
+        chain_list(ui, history, &mut action);
+    });
 
     action
 }
 
-fn primary_button(label: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(
-        RichText::new(label)
-            .strong()
-            .color(Color32::from_rgb(28, 24, 18)),
-    )
-    .fill(Color32::from_rgb(230, 155, 45))
-}
+fn mode_selector(ui: &mut Ui, mode: &mut AppMode) {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, BG_PANEL);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
 
-fn draw_advanced_seed(ui: &mut Ui, seed: &mut u64) {
-    egui::CollapsingHeader::new(format!("Advanced (Seed: {})", *seed))
-        .default_open(false)
-        .show(ui, |ui| draw_seed_control(ui, seed));
-}
+    let cell_width = rect.width() / 3.0;
+    let hovered_cell = response.hover_pos().and_then(|p| {
+        if rect.contains(p) {
+            Some(((p.x - rect.left()) / cell_width).floor().clamp(0.0, 2.0) as usize)
+        } else {
+            None
+        }
+    });
 
-fn draw_progress_bar(ui: &mut Ui, busy: bool, progress: Option<&(usize, usize, String)>) {
-    if !busy {
-        return;
-    }
-    if let Some((cur, total, label)) = progress {
-        let frac = (*cur as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
-        ui.add_space(4.0);
-        ui.add(
-            egui::ProgressBar::new(frac)
-                .text(format!("{}/{} • {}", cur, total, label))
-                .animate(true),
+    let modes = [AppMode::Lifecycle, AppMode::CustomRoute, AppMode::DeepFry];
+    let labels = ["Lifecycle", "Route", "Deep-Fry"];
+
+    for (i, (candidate, label)) in modes.iter().zip(labels).enumerate() {
+        let cell = Rect::from_min_size(
+            egui::pos2(rect.left() + i as f32 * cell_width, rect.top()),
+            Vec2::new(cell_width, rect.height()),
+        );
+        let active = *mode == *candidate;
+        if active || hovered_cell == Some(i) {
+            painter.rect_filled(cell, 0.0, BG_CONTROL);
+        }
+        if active {
+            painter.rect_filled(
+                Rect::from_min_max(egui::pos2(cell.left(), cell.bottom() - 2.0), cell.max),
+                0.0,
+                ACCENT,
+            );
+        }
+        if i > 0 {
+            painter.vline(cell.left(), cell.y_range(), Stroke::new(1.0_f32, LINE));
+        }
+        painter.text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::new(
+                FS,
+                if active {
+                    theme::medium_family()
+                } else {
+                    FontFamily::Proportional
+                },
+            ),
+            if active { TEXT } else { TEXT_DIM },
         );
     }
+
+    if response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let index = ((pos.x - rect.left()) / cell_width).floor().clamp(0.0, 2.0) as usize;
+            *mode = modes[index];
+        }
+    }
 }
 
-fn draw_seed_control(ui: &mut Ui, seed: &mut u64) {
-    ui.label(RichText::new("Deterministic Seed").strong());
+fn seed_row(ui: &mut Ui, seed: &mut u64) {
     ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(seed).speed(1));
-        if ui.button("Randomize").clicked() {
+        ui.label(theme::dim("Seed"));
+        ui.add_sized(
+            [72.0, 24.0],
+            egui::DragValue::new(seed).speed(1).range(0..=u64::MAX),
+        );
+        if ui.button("Random").clicked() {
             *seed = rand::random::<u32>() as u64;
         }
     });
+}
+
+fn divider(ui: &mut Ui) {
+    let y = ui.cursor().top();
+    ui.painter()
+        .hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, LINE));
+    ui.add_space(1.0);
+}
+
+fn chain_list(ui: &mut Ui, history: &OpStack, action: &mut SidebarAction) {
+    let cursor = history.cursor();
+    let all = history.all();
+
+    egui::ScrollArea::vertical()
+        .id_salt("chain_list")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            chain_row(ui, "Base", cursor == 0, false, 0, action);
+            for (i, op) in all.iter().enumerate() {
+                let target = i + 1;
+                chain_row(
+                    ui,
+                    &format!("{}. {}", target, op.label),
+                    cursor == target,
+                    target > cursor,
+                    target,
+                    action,
+                );
+            }
+        });
+}
+
+fn chain_row(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    redoable: bool,
+    target: usize,
+    action: &mut SidebarAction,
+) {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, BG_CONTROL);
+    }
+    if active {
+        ui.painter().rect_filled(
+            Rect::from_min_max(rect.min, egui::pos2(rect.left() + 2.0, rect.bottom())),
+            0.0,
+            ACCENT,
+        );
+    }
+    let color = if active {
+        TEXT
+    } else if redoable {
+        TEXT_OFF
+    } else {
+        TEXT_DIM
+    };
+    ui.painter().with_clip_rect(rect).text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        elide(label, 28),
+        FontId::new(FS, FontFamily::Proportional),
+        color,
+    );
+    if response.clicked() {
+        *action = SidebarAction::JumpTo(target);
+    }
+}
+
+fn scrubber(ui: &mut Ui, label: &str, value: &mut usize, max: usize) -> bool {
+    ui.label(theme::dim(format!("{} {}/{}", label, *value, max)));
+    ui.spacing_mut().slider_width = ui.available_width();
+    ui.add(egui::Slider::new(value, 0..=max).show_value(false))
+        .changed()
+}
+
+fn elide(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut short: String = text.chars().take(max_chars.saturating_sub(3)).collect();
+        short.push_str("...");
+        short
+    }
 }
 
 pub fn draw_right_telemetry(
@@ -339,190 +469,284 @@ pub fn draw_right_telemetry(
     baseline: Option<&ForensicReport>,
     baseline_label: &str,
     current: Option<&ForensicReport>,
-    ssim_label: &str,
     cumulative_ssim2: Option<f64>,
     source_only: bool,
 ) {
-    ui.heading("Forensic Telemetry");
-    ui.separator();
-
     let Some(orig) = baseline else {
-        ui.label(RichText::new("Load an image to inspect live metrics.").weak());
+        ui.label(theme::dim("Load an image to inspect."));
         return;
     };
     let cur = current.unwrap_or(orig);
 
     if source_only {
-        ui.label(RichText::new("Source Image").strong());
-        egui::Grid::new("source_grid")
-            .num_columns(2)
-            .striped(true)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Dims");
-                ui.label(format!("{}×{}", orig.width, orig.height));
-                ui.end_row();
-                ui.label("Size");
-                ui.label(format!("{:.1} KB", orig.file_bytes as f64 / 1024.0));
-                ui.end_row();
-                ui.label("Quality");
-                ui.label(fmt_qf(orig));
-                ui.end_row();
-                ui.label("Encoder");
-                ui.label(orig.encoder_fingerprint.as_deref().unwrap_or("Unknown"));
-                ui.end_row();
-            });
+        two_col_row(ui, "Dimensions", &format!("{}×{}", orig.width, orig.height));
+        two_col_row(
+            ui,
+            "Size",
+            &format!("{:.1} KB", orig.file_bytes as f64 / 1024.0),
+        );
+        two_col_row(ui, "Quality", &fmt_qf(orig));
+        two_col_row(
+            ui,
+            "Encoder",
+            orig.encoder_fingerprint.as_deref().unwrap_or("Unknown"),
+        );
         return;
     }
 
-    ui.label(
-        RichText::new(format!("Current vs {}", baseline_label))
-            .small()
-            .weak(),
+    three_col_header(ui, baseline_label);
+    three_col_row(
+        ui,
+        "Dimensions",
+        &format!("{}×{}", orig.width, orig.height),
+        &format!("{}×{}", cur.width, cur.height),
+        TEXT,
+        24.0,
     );
-    ui.label(RichText::new("Summary").strong());
-    egui::Grid::new("summary_grid")
-        .num_columns(3)
-        .striped(true)
-        .spacing([8.0, 6.0])
-        .show(ui, |ui| {
-            ui.label(RichText::new("Metric").strong());
-            ui.label(RichText::new(baseline_label).strong());
-            ui.label(RichText::new("Current").strong());
-            ui.end_row();
+    size_row(ui, orig, cur);
+    three_col_row(ui, "Quality", &fmt_qf(orig), &fmt_qf(cur), TEXT, 24.0);
+    let ssim_text = cur
+        .ssimulacra2
+        .map(|v| format!("{:.1}", v))
+        .unwrap_or_else(|| "-".to_string());
+    let ssim_color = match cur.ssimulacra2 {
+        Some(v) if v < 40.0 => DANGER,
+        _ => TEXT,
+    };
+    let ssim_response = three_col_row(ui, "SSIM2", "100.0", &ssim_text, ssim_color, 24.0);
+    if let Some(cumulative) = cumulative_ssim2 {
+        ssim_response.on_hover_text(format!("Cumulative vs base: {:.1}", cumulative));
+    }
 
-            ui.label("Dims");
-            ui.label(format!("{}×{}", orig.width, orig.height));
-            ui.label(format!("{}×{}", cur.width, cur.height));
-            ui.end_row();
-
-            ui.label("Size");
-            ui.label(format!("{:.1} KB", orig.file_bytes as f64 / 1024.0));
-            let delta = if orig.file_bytes > 0 {
-                (cur.file_bytes as f64 - orig.file_bytes as f64) / orig.file_bytes as f64 * 100.0
-            } else {
-                0.0
-            };
-            ui.label(format!(
-                "{:.1} KB ({:+.0}%)",
-                cur.file_bytes as f64 / 1024.0,
-                delta
-            ));
-            ui.end_row();
-
-            ui.label("Quality");
-            ui.label(fmt_qf(orig));
-            ui.label(fmt_qf(cur));
-            ui.end_row();
-
-            ui.label(ssim_label);
-            ui.label("100.0");
-            let ssim_text = cur
-                .ssimulacra2
-                .map(|v| format!("{:.1}", v))
-                .unwrap_or_else(|| "-".to_string());
-            let ssim_color = match cur.ssimulacra2 {
-                Some(v) if v < 40.0 => Color32::from_rgb(255, 115, 115),
-                Some(v) if v < 70.0 => Color32::from_rgb(255, 195, 90),
-                _ => ui.visuals().text_color(),
-            };
-            ui.label(RichText::new(ssim_text).color(ssim_color));
-            ui.end_row();
-
-            if let Some(cum) = cumulative_ssim2 {
-                ui.label("SSIM2 (vs Base)");
-                ui.label("—");
-                let color = if cum < 40.0 {
-                    Color32::from_rgb(255, 115, 115)
-                } else if cum < 70.0 {
-                    Color32::from_rgb(255, 195, 90)
-                } else {
-                    ui.visuals().text_color()
-                };
-                ui.label(RichText::new(format!("{:.1}", cum)).color(color));
-                ui.end_row();
-            }
-        });
-
-    ui.add_space(6.0);
-    egui::CollapsingHeader::new("Forensic Details")
+    ui.add_space(8.0);
+    egui::CollapsingHeader::new(RichText::new("Details").size(FS).color(TEXT_DIM))
         .default_open(false)
         .show(ui, |ui| {
-            egui::Grid::new("detail_grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label("bpp");
-                    ui.label(format!("{:.2}", orig.bpp));
-                    ui.label(format!("{:.2}", cur.bpp));
-                    ui.end_row();
-
-                    ui.label("B/px");
-                    ui.label(format!("{:.2}", orig.bytes_per_px));
-                    ui.label(format!("{:.2}", cur.bytes_per_px));
-                    ui.end_row();
-
-                    ui.label("Scan");
-                    ui.label(fmt_scan(orig));
-                    ui.label(fmt_scan(cur));
-                    ui.end_row();
-
-                    ui.label("Sharpness");
-                    ui.label(format!("{:.1}", orig.laplacian_sharpness));
-                    ui.label(format!("{:.1}", cur.laplacian_sharpness));
-                    ui.end_row();
-
-                    ui.label("Block (8px)");
-                    ui.label(format!("{:.2}", orig.blockiness));
-                    let blk_color = if cur.blockiness >= 1.35 {
-                        Color32::from_rgb(255, 190, 90)
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    ui.label(RichText::new(format!("{:.2}", cur.blockiness)).color(blk_color));
-                    ui.end_row();
-
-                    ui.label("Peak Block");
-                    ui.label(format!(
-                        "{:.2}@{}p",
-                        orig.peak_blockiness, orig.peak_block_period
-                    ));
-                    let peak_color = if cur.peak_blockiness >= 1.35 {
-                        Color32::from_rgb(255, 190, 90)
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    ui.label(
-                        RichText::new(format!(
-                            "{:.2}@{}p",
-                            cur.peak_blockiness, cur.peak_block_period
-                        ))
-                        .color(peak_color),
-                    );
-                    ui.end_row();
-                });
-
-            ui.add_space(6.0);
-            ui.label(RichText::new("Encoder Fingerprint").strong());
-            ui.label(
-                RichText::new(format!(
-                    "{}: {}",
-                    baseline_label,
-                    orig.encoder_fingerprint.as_deref().unwrap_or("Unknown")
-                ))
-                .small()
-                .color(Color32::LIGHT_GRAY),
+            three_col_row(
+                ui,
+                "bpp",
+                &format!("{:.2}", orig.bpp),
+                &format!("{:.2}", cur.bpp),
+                TEXT,
+                24.0,
             );
-            ui.label(
-                RichText::new(format!(
-                    "Current: {}",
-                    cur.encoder_fingerprint.as_deref().unwrap_or("Unknown")
-                ))
-                .small()
-                .color(Color32::LIGHT_GRAY),
+            three_col_row(
+                ui,
+                "B/px",
+                &format!("{:.2}", orig.bytes_per_px),
+                &format!("{:.2}", cur.bytes_per_px),
+                TEXT,
+                24.0,
+            );
+            three_col_row(ui, "Scan", fmt_scan(orig), fmt_scan(cur), TEXT, 24.0);
+            three_col_row(
+                ui,
+                "Sharpness",
+                &format!("{:.1}", orig.laplacian_sharpness),
+                &format!("{:.1}", cur.laplacian_sharpness),
+                TEXT,
+                24.0,
+            );
+            three_col_row(
+                ui,
+                "Block",
+                &format!("{:.2}", orig.blockiness),
+                &format!("{:.2}", cur.blockiness),
+                if cur.blockiness >= 1.35 { ACCENT } else { TEXT },
+                24.0,
+            );
+            three_col_row(
+                ui,
+                "Peak",
+                &format!("{:.2}@{}p", orig.peak_blockiness, orig.peak_block_period),
+                &format!("{:.2}@{}p", cur.peak_blockiness, cur.peak_block_period),
+                if cur.peak_blockiness >= 1.35 {
+                    ACCENT
+                } else {
+                    TEXT
+                },
+                24.0,
+            );
+
+            ui.add_space(8.0);
+            ui.label(theme::dim("Encoder"));
+            ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "{}: {}",
+                        baseline_label,
+                        orig.encoder_fingerprint.as_deref().unwrap_or("Unknown")
+                    ))
+                    .size(FS)
+                    .color(TEXT_DIM),
+                )
+                .wrap(),
+            );
+            ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "Current: {}",
+                        cur.encoder_fingerprint.as_deref().unwrap_or("Unknown")
+                    ))
+                    .size(FS)
+                    .color(TEXT),
+                )
+                .wrap(),
             );
         });
+}
+
+fn two_col_row(ui: &mut Ui, label: &str, value: &str) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+    let painter = ui.painter();
+    painter.text(
+        egui::pos2(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(FS, FontFamily::Proportional),
+        TEXT_DIM,
+    );
+    painter.with_clip_rect(rect).text(
+        egui::pos2(rect.right(), rect.center().y),
+        Align2::RIGHT_CENTER,
+        value,
+        FontId::new(FS, FontFamily::Proportional),
+        TEXT,
+    );
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, LINE),
+    );
+}
+
+fn three_col_header(ui: &mut Ui, baseline_label: &str) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+    let painter = ui.painter();
+    let baseline_right = rect.left() + rect.width() * 0.64;
+    painter.text(
+        egui::pos2(baseline_right, rect.center().y),
+        Align2::RIGHT_CENTER,
+        baseline_label,
+        FontId::new(FS, FontFamily::Proportional),
+        TEXT_DIM,
+    );
+    painter.text(
+        egui::pos2(rect.right(), rect.center().y),
+        Align2::RIGHT_CENTER,
+        "Current",
+        FontId::new(FS, FontFamily::Proportional),
+        TEXT_DIM,
+    );
+}
+
+fn three_col_row(
+    ui: &mut Ui,
+    label: &str,
+    baseline_value: &str,
+    current_value: &str,
+    current_color: Color32,
+    height: f32,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter();
+    let baseline_right = rect.left() + rect.width() * 0.64;
+    painter.text(
+        egui::pos2(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(FS, FontFamily::Proportional),
+        TEXT_DIM,
+    );
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            rect.min,
+            egui::pos2(baseline_right, rect.max.y),
+        ))
+        .text(
+            egui::pos2(baseline_right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            baseline_value,
+            FontId::new(FS, FontFamily::Proportional),
+            TEXT_DIM,
+        );
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            egui::pos2(baseline_right, rect.min.y),
+            rect.max,
+        ))
+        .text(
+            egui::pos2(rect.right(), rect.center().y),
+            Align2::RIGHT_CENTER,
+            current_value,
+            FontId::new(FS, FontFamily::Proportional),
+            current_color,
+        );
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, LINE),
+    );
+    response
+}
+
+fn size_row(ui: &mut Ui, orig: &ForensicReport, cur: &ForensicReport) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
+    let painter = ui.painter();
+    let baseline_right = rect.left() + rect.width() * 0.64;
+    let delta = if orig.file_bytes > 0 {
+        (cur.file_bytes as f64 - orig.file_bytes as f64) / orig.file_bytes as f64 * 100.0
+    } else {
+        0.0
+    };
+
+    painter.text(
+        egui::pos2(rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        "Size",
+        FontId::new(FS, FontFamily::Proportional),
+        TEXT_DIM,
+    );
+    painter.text(
+        egui::pos2(baseline_right, rect.center().y),
+        Align2::RIGHT_CENTER,
+        format!("{:.1} KB", orig.file_bytes as f64 / 1024.0),
+        FontId::new(FS, FontFamily::Proportional),
+        TEXT_DIM,
+    );
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            egui::pos2(baseline_right, rect.min.y),
+            rect.max,
+        ))
+        .text(
+            egui::pos2(rect.right(), rect.top() + 4.0),
+            Align2::RIGHT_TOP,
+            format!("{:.1} KB", cur.file_bytes as f64 / 1024.0),
+            FontId::new(FS, FontFamily::Proportional),
+            TEXT,
+        );
+    painter
+        .with_clip_rect(Rect::from_min_max(
+            egui::pos2(baseline_right, rect.min.y),
+            rect.max,
+        ))
+        .text(
+            egui::pos2(rect.right(), rect.bottom() - 4.0),
+            Align2::RIGHT_BOTTOM,
+            format!("{:+.0}%", delta),
+            FontId::new(FS, FontFamily::Proportional),
+            TEXT_DIM,
+        );
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, LINE),
+    );
 }
 
 fn fmt_qf(r: &ForensicReport) -> String {

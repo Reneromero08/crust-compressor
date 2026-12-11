@@ -3,6 +3,7 @@
 mod canvas;
 mod history;
 mod panels;
+mod theme;
 mod worker;
 
 use canvas::CanvasState;
@@ -19,7 +20,49 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use theme::{
+    BG_PANEL, DANGER, FS, HEADER_H, INSPECTOR_BREAKPOINT, INSPECTOR_W, LINE, RAIL_W,
+    RAIL_W_COMPACT, STATUS_H, TEXT, TEXT_DIM, TOP_BAR_COMPACT_BREAKPOINT, TOP_BAR_H,
+};
 use worker::{accept_preview, PreviewSlot, WorkerHandle, WorkerRequest, WorkerResponse};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TopAction {
+    None,
+    Open,
+    Paste,
+    Undo,
+    Redo,
+    Copy,
+    SaveFinal,
+    ExportBundle,
+    ToggleInspector,
+    ResetView,
+    Clear,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewAction {
+    None,
+    ToggleSplit,
+    ComparePrevious,
+    CompareOriginal,
+    TogglePeep,
+    ToggleGrid,
+    ResetZoom,
+}
+
+fn short_status(message: &str) -> String {
+    const MAX: usize = 80;
+    let flat = message.replace(['\n', '\r'], " ");
+    if flat.chars().count() <= MAX {
+        flat
+    } else {
+        let mut short: String = flat.chars().take(MAX - 3).collect();
+        short.push_str("...");
+        short
+    }
+}
 
 fn rgb_to_texture(
     ctx: &egui::Context,
@@ -133,9 +176,13 @@ struct CrustApp {
     confirm_clear: bool,
     last_pixel_peep: bool,
     show_inspector: bool,
-    loaded_filename: Option<String>,
+    last_screen_width: f32,
     ui_screenshot_path: Option<PathBuf>,
     ui_screenshot_requested: bool,
+    ui_screenshot_after_run: bool,
+    ui_exit_after_screenshot: bool,
+    ui_demo: Option<AppMode>,
+    ui_demo_started: bool,
     ui_frames: u32,
     busy: bool,
     progress: Option<(usize, usize, String)>,
@@ -144,7 +191,7 @@ struct CrustApp {
 
 impl CrustApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        theme::apply(&cc.egui_ctx);
         let worker = WorkerHandle::spawn(cc.egui_ctx.clone());
         let mut app = Self {
             worker,
@@ -182,9 +229,19 @@ impl CrustApp {
             confirm_clear: false,
             last_pixel_peep: false,
             show_inspector: true,
-            loaded_filename: None,
+            last_screen_width: 0.0,
             ui_screenshot_path: std::env::var_os("CRUST_UI_SCREENSHOT").map(PathBuf::from),
             ui_screenshot_requested: false,
+            ui_screenshot_after_run: std::env::var_os("CRUST_UI_SCREENSHOT_AFTER_RUN").is_some(),
+            ui_exit_after_screenshot: std::env::var_os("CRUST_UI_EXIT_AFTER_SCREENSHOT").is_some(),
+            ui_demo: std::env::var("CRUST_UI_DEMO")
+                .ok()
+                .map(|value| match value.as_str() {
+                    "lifecycle" => AppMode::Lifecycle,
+                    "route" => AppMode::CustomRoute,
+                    _ => AppMode::DeepFry,
+                }),
+            ui_demo_started: false,
             ui_frames: 0,
             busy: false,
             progress: None,
@@ -192,6 +249,54 @@ impl CrustApp {
         };
         if let Some(path) = std::env::var_os("CRUST_UI_IMAGE").map(PathBuf::from) {
             app.load_image_from_path(&cc.egui_ctx, path);
+        }
+        if let Ok(seed) = std::env::var("CRUST_UI_SEED") {
+            if let Ok(seed) = seed.parse::<u64>() {
+                app.seed = seed;
+                app.pending_seed = seed;
+            }
+        }
+        if let Ok(surface) = std::env::var("CRUST_UI_SURFACE") {
+            app.surface = match surface.as_str() {
+                "medium" => Surface::Medium,
+                _ => Surface::Natural,
+            };
+        }
+        if let Ok(level) = std::env::var("CRUST_UI_FRY_LEVEL") {
+            app.fry_level = match level.as_str() {
+                "deepfried" | "deep" => FryLevel::DeepFried,
+                "lowres" | "low" => FryLevel::LowRes,
+                _ => FryLevel::Classic,
+            };
+        }
+        if let Ok(route) = std::env::var("CRUST_UI_ROUTE") {
+            let known: Vec<String> = crust_core::all_profiles()
+                .iter()
+                .map(|profile| profile.id.clone())
+                .collect();
+            let hops: Vec<String> = route
+                .split(',')
+                .map(str::trim)
+                .filter(|id| known.iter().any(|known| known == id))
+                .map(str::to_string)
+                .collect();
+            if !hops.is_empty() {
+                app.route_hops = hops;
+            }
+        }
+        if let Ok(zoom) = std::env::var("CRUST_UI_ZOOM") {
+            if let Ok(zoom) = zoom.parse::<f32>() {
+                app.canvas.zoom = zoom.clamp(0.15, 16.0);
+            }
+        }
+        if std::env::var_os("CRUST_UI_PIXEL_PEEP").is_some() {
+            app.canvas.pixel_peep = true;
+        }
+        if std::env::var_os("CRUST_UI_SPLIT").is_some() {
+            app.canvas.split_compare = true;
+        }
+        if std::env::var_os("CRUST_UI_GRID").is_some() {
+            app.canvas.show_dct_grid = true;
         }
         app
     }
@@ -331,7 +436,10 @@ impl CrustApp {
             .save_file()
         {
             match fs::write(&path, &frame.bytes) {
-                Ok(_) => self.status_message = format!("Saved {}", path.display()),
+                Ok(_) => {
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+                    self.status_message = format!("Saved {}", name);
+                }
                 Err(e) => self.status_message = format!("Save failed: {}", e),
             }
         }
@@ -413,7 +521,6 @@ impl CrustApp {
         self.original_img = Some(img);
         self.original_report = Some(report);
         self.original_tex = Some(tex);
-        self.loaded_filename = Some(label.clone());
         self.history.clear();
         self.compare_tex = None;
         self.compare_report = None;
@@ -441,7 +548,6 @@ impl CrustApp {
         self.original_img = None;
         self.original_report = None;
         self.original_tex = None;
-        self.loaded_filename = None;
         self.history.clear();
         self.compare_tex = None;
         self.compare_report = None;
@@ -472,7 +578,8 @@ impl CrustApp {
 
         match res {
             Ok((img, bytes)) => {
-                self.set_loaded_image(ctx, img, bytes, format!("Loaded {}", path.display()));
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image");
+                self.set_loaded_image(ctx, img, bytes, format!("Loaded {}", name));
             }
             Err(err) => {
                 self.status_message = format!("Failed to load image: {}", err);
@@ -599,6 +706,86 @@ impl CrustApp {
                     self.canvas.pixel_peep,
                 ));
             }
+        }
+    }
+
+    fn auto_inspector(&mut self, ctx: &egui::Context) {
+        let width = ctx.screen_rect().width();
+        if width < INSPECTOR_BREAKPOINT {
+            if self.last_screen_width == 0.0 || self.last_screen_width >= INSPECTOR_BREAKPOINT {
+                self.show_inspector = false;
+            }
+        } else if self.last_screen_width > 0.0 && self.last_screen_width < INSPECTOR_BREAKPOINT {
+            self.show_inspector = true;
+        }
+        self.last_screen_width = width;
+    }
+
+    fn start_ui_demo(&mut self) {
+        if self.ui_demo_started {
+            return;
+        }
+        let Some(demo_mode) = self.ui_demo else {
+            return;
+        };
+        if self.original_img.is_none() {
+            return;
+        }
+        self.ui_demo_started = true;
+        self.mode = demo_mode;
+        self.canvas.split_compare = true;
+        let Some(img) = self.active_input_rgb() else {
+            return;
+        };
+        let (job_id, cancel, preview_slot) = self.begin_job();
+        match demo_mode {
+            AppMode::Lifecycle => {
+                self.progress = Some((0, self.surface.stage_count(), "Starting…".to_string()));
+                self.status_message = "Running 2006–2024 lifecycle…".to_string();
+                let _ = self.worker.tx.send(WorkerRequest::RunLifecycle {
+                    job_id,
+                    cancel,
+                    preview_slot,
+                    image: img,
+                    surface: self.surface,
+                    seed: self.seed,
+                });
+            }
+            AppMode::CustomRoute => {
+                let total = self.route_hops.len();
+                self.progress = Some((0, total, "Starting…".to_string()));
+                self.status_message = "Running custom platform route…".to_string();
+                let _ = self.worker.tx.send(WorkerRequest::RunRoute {
+                    job_id,
+                    cancel,
+                    preview_slot,
+                    image: img,
+                    profiles: self.route_hops.clone(),
+                    seed: self.seed,
+                });
+            }
+            AppMode::DeepFry => {
+                let total = self.fry_level.pass_count();
+                self.progress = Some((0, total, "Starting…".to_string()));
+                self.status_message = "Deep-frying image…".to_string();
+                let _ = self.worker.tx.send(WorkerRequest::RunFry {
+                    job_id,
+                    cancel,
+                    preview_slot,
+                    image: img,
+                    level: self.fry_level,
+                    seed: self.seed,
+                });
+            }
+        }
+    }
+
+    fn open_image_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Images", &["jpg", "jpeg", "png", "webp", "avif", "gif"])
+            .pick_file()
+        {
+            self.load_image_from_path(ctx, path);
         }
     }
 
@@ -832,8 +1019,12 @@ impl CrustApp {
                 WorkerResponse::Export(Ok(summary)) => {
                     self.busy = false;
                     self.progress = None;
-                    self.status_message =
-                        format!("Exported bundle to {}", summary.out_dir.display());
+                    let name = summary
+                        .out_dir
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("folder");
+                    self.status_message = format!("Exported bundle to {}", name);
                 }
                 WorkerResponse::Export(Err(e)) => {
                     self.busy = false;
@@ -861,6 +1052,8 @@ impl CrustApp {
 impl eframe::App for CrustApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
+        self.auto_inspector(ctx);
+        self.start_ui_demo();
         self.handle_keyboard_shortcuts(ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -874,247 +1067,231 @@ impl eframe::App for CrustApp {
             self.load_image_from_path(ctx, first_path);
         }
 
-        // Top Bar
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            let compact = ctx.screen_rect().width() < 1100.0;
-            let top_lifecycle = matches!(
-                self.history.current().map(|op| &op.kind),
-                Some(OpKind::Lifecycle { .. })
-            );
-            let top_route = matches!(
-                self.history.current().map(|op| &op.kind),
-                Some(OpKind::Route { .. })
-            );
-            let can_copy = !self.busy && self.current_frame.is_some();
-            let can_export_lifecycle = top_lifecycle && self.lifecycle_run.is_some() && !self.busy;
-            let can_export_route = top_route && self.route_run.is_some() && !self.busy;
-            let can_export = can_export_lifecycle || can_export_route;
-            let export_tip = if can_export {
-                "Export all stages/hops and manifest.json"
-            } else if matches!(
-                self.history.current().map(|op| &op.kind),
-                Some(OpKind::Fry { .. })
-            ) {
-                "Bundle export is for Lifecycle/Route runs (use Save Final for Deep-Fry)"
-            } else {
-                "Run a Lifecycle or Route to export a bundle (cleared after Undo/Redo)"
-            };
+        let screen_width = ctx.screen_rect().width();
+        let compact_top = screen_width < TOP_BAR_COMPACT_BREAKPOINT;
+        let rail_width = if screen_width < 1050.0 {
+            RAIL_W_COMPACT
+        } else {
+            RAIL_W
+        };
 
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("crust").strong().size(16.0));
-                if let Some(name) = &self.loaded_filename {
-                    let name = name.rsplit('/').next().unwrap_or(name);
-                    let short = if name.chars().count() > 34 {
-                        let head: String = name.chars().take(31).collect();
-                        format!("{}...", head)
-                    } else {
-                        name.to_string()
-                    };
-                    ui.label(egui::RichText::new(short).small().weak());
-                }
-                ui.separator();
+        let top_lifecycle = matches!(
+            self.history.current().map(|op| &op.kind),
+            Some(OpKind::Lifecycle { .. })
+        );
+        let top_route = matches!(
+            self.history.current().map(|op| &op.kind),
+            Some(OpKind::Route { .. })
+        );
+        let can_copy = !self.busy && self.current_frame.is_some();
+        let can_export_lifecycle = top_lifecycle && self.lifecycle_run.is_some() && !self.busy;
+        let can_export_route = top_route && self.route_run.is_some() && !self.busy;
+        let can_export = can_export_lifecycle || can_export_route;
+        let export_tip = if can_export {
+            "Export all stages/hops and manifest.json"
+        } else if matches!(
+            self.history.current().map(|op| &op.kind),
+            Some(OpKind::Fry { .. })
+        ) {
+            "Bundle export is for Lifecycle/Route runs (use Save Final for Deep-Fry)"
+        } else {
+            "Run a Lifecycle or Route to export a bundle (cleared after Undo/Redo)"
+        };
+        let can_undo = !self.busy && self.history.can_undo();
+        let can_redo = !self.busy && self.history.can_redo();
+        let inspector_open = self.show_inspector;
 
-                if compact {
-                    ui.menu_button("File", |ui| {
-                        if ui.button("Open Image…").clicked() {
-                            ui.close_menu();
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter(
-                                    "Images",
-                                    &["jpg", "jpeg", "png", "webp", "avif", "gif"],
-                                )
-                                .pick_file()
-                            {
-                                self.load_image_from_path(ctx, path);
-                            }
-                        }
-                        if ui.button("Paste").clicked() {
-                            ui.close_menu();
-                            self.load_image_from_clipboard(ctx);
+        let top_action = egui::TopBottomPanel::top("top_bar")
+            .exact_height(TOP_BAR_H)
+            .frame(egui::Frame::new().fill(BG_PANEL))
+            .show(ctx, |ui| {
+                let inner = egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(16, 0))
+                    .show(ui, |ui| {
+                        let (left_action, right_action) =
+                            egui::Sides::new().height(TOP_BAR_H).show(
+                                ui,
+                                |ui| {
+                                    let mut action = TopAction::None;
+                                    ui.label(
+                                        egui::RichText::new("crust")
+                                            .size(theme::WORDMARK_FS)
+                                            .family(theme::bold_family())
+                                            .color(TEXT),
+                                    );
+                                    if compact_top {
+                                        ui.menu_button("File", |ui| {
+                                            if ui.button("Open").clicked() {
+                                                ui.close_menu();
+                                                action = TopAction::Open;
+                                            }
+                                            if ui.button("Paste").clicked() {
+                                                ui.close_menu();
+                                                action = TopAction::Paste;
+                                            }
+                                        });
+                                    } else {
+                                        if ui.button("Open").clicked() {
+                                            action = TopAction::Open;
+                                        }
+                                        if ui
+                                            .button("Paste")
+                                            .on_hover_text(
+                                                "Paste image from clipboard (Ctrl/Cmd+V)",
+                                            )
+                                            .clicked()
+                                        {
+                                            action = TopAction::Paste;
+                                        }
+                                    }
+                                    if ui
+                                        .add_enabled(can_undo, egui::Button::new("Undo"))
+                                        .on_hover_text("Undo (Ctrl/Cmd+Z)")
+                                        .clicked()
+                                    {
+                                        action = TopAction::Undo;
+                                    }
+                                    if ui
+                                        .add_enabled(can_redo, egui::Button::new("Redo"))
+                                        .on_hover_text("Redo (Ctrl/Cmd+Shift+Z)")
+                                        .clicked()
+                                    {
+                                        action = TopAction::Redo;
+                                    }
+                                    action
+                                },
+                                |ui| {
+                                    let mut action = TopAction::None;
+                                    ui.menu_button("More", |ui| {
+                                        if ui.button("Reset View").clicked() {
+                                            ui.close_menu();
+                                            action = TopAction::ResetView;
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .add_enabled(
+                                                self.original_img.is_some(),
+                                                egui::Button::new(
+                                                    egui::RichText::new("Clear Image")
+                                                        .color(DANGER),
+                                                ),
+                                            )
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::Clear;
+                                        }
+                                    });
+                                    if theme::tab_toggle(ui, inspector_open, "Inspector")
+                                        .on_hover_text("Toggle inspector (I)")
+                                        .clicked()
+                                    {
+                                        action = TopAction::ToggleInspector;
+                                    }
+                                    ui.menu_button("Export", |ui| {
+                                        if ui
+                                            .add_enabled(can_copy, egui::Button::new("Save Final"))
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::SaveFinal;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                can_export,
+                                                egui::Button::new("Export Bundle"),
+                                            )
+                                            .on_hover_text(export_tip)
+                                            .on_disabled_hover_text(export_tip)
+                                            .clicked()
+                                        {
+                                            ui.close_menu();
+                                            action = TopAction::ExportBundle;
+                                        }
+                                    });
+                                    if ui
+                                        .add_enabled(can_copy, egui::Button::new("Copy"))
+                                        .on_hover_text("Copy current output (Ctrl/Cmd+C)")
+                                        .clicked()
+                                    {
+                                        action = TopAction::Copy;
+                                    }
+                                    action
+                                },
+                            );
+                        match left_action {
+                            TopAction::None => right_action,
+                            other => other,
                         }
                     });
-                } else {
-                    if ui.button("Open Image…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Images", &["jpg", "jpeg", "png", "webp", "avif", "gif"])
-                            .pick_file()
-                        {
-                            self.load_image_from_path(ctx, path);
-                        }
-                    }
-                    if ui
-                        .button("Paste")
-                        .on_hover_text("Paste image from clipboard (Ctrl/Cmd+V)")
-                        .clicked()
-                    {
-                        self.load_image_from_clipboard(ctx);
-                    }
-                }
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    inner.response.rect.bottom() - 0.5,
+                    egui::Stroke::new(1.0_f32, LINE),
+                );
+                inner.inner
+            })
+            .inner;
 
-                ui.separator();
-                let can_undo = !self.busy && self.history.can_undo();
-                if ui
-                    .add_enabled(can_undo, egui::Button::new("Undo"))
-                    .on_hover_text("Undo last operation (Ctrl/Cmd+Z)")
-                    .clicked()
-                {
-                    self.undo_history(ctx);
-                }
-                let can_redo = !self.busy && self.history.can_redo();
-                if ui
-                    .add_enabled(can_redo, egui::Button::new("Redo"))
-                    .on_hover_text("Redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y)")
-                    .clicked()
-                {
-                    self.redo_history(ctx);
-                }
+        match top_action {
+            TopAction::None => {}
+            TopAction::Open => self.open_image_dialog(ctx),
+            TopAction::Paste => self.load_image_from_clipboard(ctx),
+            TopAction::Undo => self.undo_history(ctx),
+            TopAction::Redo => self.redo_history(ctx),
+            TopAction::Copy => self.copy_final_to_clipboard(),
+            TopAction::SaveFinal => self.save_final(),
+            TopAction::ExportBundle => self.export_bundle(),
+            TopAction::ToggleInspector => self.show_inspector = !self.show_inspector,
+            TopAction::ResetView => self.canvas.reset_view(),
+            TopAction::Clear => self.confirm_clear = true,
+        }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("More", |ui| {
-                        if ui.button("Clear Image…").clicked() {
-                            ui.close_menu();
-                            self.confirm_clear = true;
-                        }
-                        ui.separator();
-                        if ui.button("Reset View").clicked() {
-                            ui.close_menu();
-                            self.canvas.reset_view();
-                        }
-                    });
-                    if ui
-                        .selectable_label(self.show_inspector, "Inspector")
-                        .on_hover_text("Toggle the forensic inspector (I)")
-                        .clicked()
-                    {
-                        self.show_inspector = !self.show_inspector;
-                    }
-                    ui.menu_button("Export", |ui| {
-                        if ui
-                            .add_enabled(can_copy, egui::Button::new("Save Final…"))
-                            .clicked()
-                        {
-                            ui.close_menu();
-                            self.save_final();
-                        }
-                        if ui
-                            .add_enabled(can_export, egui::Button::new("Export Bundle…"))
-                            .on_hover_text(export_tip)
-                            .on_disabled_hover_text(export_tip)
-                            .clicked()
-                        {
-                            ui.close_menu();
-                            self.export_bundle();
-                        }
-                        if compact {
-                            ui.separator();
-                            if ui
-                                .add_enabled(can_copy, egui::Button::new("Copy Final"))
-                                .clicked()
-                            {
-                                ui.close_menu();
-                                self.copy_final_to_clipboard();
-                            }
-                        }
-                    });
-                    if !compact
-                        && ui
-                            .add_enabled(can_copy, egui::Button::new("Copy Final"))
-                            .on_hover_text("Copy current output (Ctrl/Cmd+C)")
-                            .clicked()
-                    {
-                        self.copy_final_to_clipboard();
-                    }
-                });
-            });
-        });
+        let dims = self
+            .current_report
+            .as_ref()
+            .or(self.original_report.as_ref())
+            .map(|r| format!("{}×{}", r.width, r.height))
+            .unwrap_or_else(|| "—".to_string());
+        let step_text = format!(
+            "Step {}/{} · {}",
+            self.history.cursor(),
+            self.history.len(),
+            dims
+        );
+        let status_text = short_status(&self.status_message);
 
-        // Bottom status bar
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(24.0)
+            .exact_height(STATUS_H)
+            .frame(egui::Frame::new().fill(BG_PANEL))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&self.status_message).small().weak());
-                    if let Some((current, total, label)) = &self.progress {
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!("{}/{} • {}", current, total, label))
-                                .small()
-                                .weak(),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{:.0}%", self.canvas.zoom * 100.0))
-                                .small()
-                                .weak(),
-                        );
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Step {}/{}",
-                                self.history.cursor(),
-                                self.history.len()
-                            ))
-                            .small()
-                            .weak(),
+                let inner = egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(16, 0))
+                    .show(ui, |ui| {
+                        egui::Sides::new().height(STATUS_H).show(
+                            ui,
+                            |ui| {
+                                ui.label(egui::RichText::new(status_text).size(FS).color(TEXT_DIM));
+                            },
+                            |ui| {
+                                ui.label(egui::RichText::new(step_text).size(FS).color(TEXT_DIM));
+                            },
                         );
                     });
-                });
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    inner.response.rect.top() + 0.5,
+                    egui::Stroke::new(1.0_f32, LINE),
+                );
             });
 
-        // Chain strip
-        if self.history.len() > 0 {
-            egui::TopBottomPanel::bottom("chain_bar")
-                .exact_height(34.0)
-                .show(ctx, |ui| {
-                    let applied: Vec<(usize, String)> = self
-                        .history
-                        .applied()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, op)| (i + 1, op.label.clone()))
-                        .collect();
-                    let cursor = self.history.cursor();
-                    let mut jump: Option<usize> = None;
-                    egui::ScrollArea::horizontal().show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Chain:").small().strong());
-                            if ui.selectable_label(cursor == 0, "Base").clicked() {
-                                jump = Some(0);
-                            }
-                            for (index, label) in &applied {
-                                ui.label(egui::RichText::new("->").small().weak());
-                                if ui.selectable_label(cursor == *index, label).clicked() {
-                                    jump = Some(*index);
-                                }
-                            }
-                            let redoable = self.history.len() - cursor;
-                            if redoable > 0 {
-                                ui.label(
-                                    egui::RichText::new(format!("+{} redoable", redoable))
-                                        .small()
-                                        .weak(),
-                                );
-                            }
-                        });
-                    });
-                    if let Some(target) = jump {
-                        self.jump_to_cursor(target, ctx);
-                    }
-                });
-        }
-
-        if self.canvas.pixel_peep != self.last_pixel_peep {
-            self.last_pixel_peep = self.canvas.pixel_peep;
-            self.refresh_textures(ctx);
-        }
-
-        // Left Sidebar
         let mut sidebar_action = SidebarAction::None;
-        egui::SidePanel::left("left_sidebar")
-            .exact_width(280.0)
+        egui::SidePanel::left("left_rail")
+            .exact_width(rail_width)
             .resizable(false)
+            .frame(egui::Frame::new().fill(BG_PANEL))
             .show(ctx, |ui| {
+                theme::panel_header(ui, "Operation");
                 sidebar_action = draw_left_sidebar(
                     ui,
                     SidebarParams {
@@ -1131,7 +1308,14 @@ impl eframe::App for CrustApp {
                         has_image: self.original_img.is_some(),
                         busy: self.busy,
                         progress: self.progress.as_ref(),
+                        history: &self.history,
                     },
+                );
+                let rect = ui.max_rect();
+                ui.painter().vline(
+                    rect.right() - 0.5,
+                    rect.y_range(),
+                    egui::Stroke::new(1.0_f32, LINE),
                 );
             });
 
@@ -1211,7 +1395,11 @@ impl eframe::App for CrustApp {
                         .and_then(|json| fs::write(&path, json).map_err(|e| e.to_string()))
                     {
                         Ok(_) => {
-                            self.status_message = format!("Saved route preset {}", path.display())
+                            let name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("preset.json");
+                            self.status_message = format!("Saved route preset {}", name)
                         }
                         Err(e) => self.status_message = format!("Preset save failed: {}", e),
                     }
@@ -1237,6 +1425,9 @@ impl eframe::App for CrustApp {
                     }
                 }
             }
+            SidebarAction::JumpTo(target) => {
+                self.jump_to_cursor(target, ctx);
+            }
             SidebarAction::None => {}
         }
 
@@ -1259,11 +1450,6 @@ impl eframe::App for CrustApp {
         } else {
             self.original_report.as_ref()
         };
-        let ssim_label = if (self.busy && self.history.cursor() >= 1) || self.history.cursor() > 1 {
-            "SSIM2 (vs Prev)"
-        } else {
-            "SSIM2 (vs Base)"
-        };
         let cumulative_ssim2 = if self.busy || self.history.cursor() <= 1 {
             None
         } else {
@@ -1276,77 +1462,149 @@ impl eframe::App for CrustApp {
         };
         let right_tag = if self.busy { "PREVIEW" } else { "PROCESSED" };
 
-        // Right Sidebar (Forensic Telemetry)
         if self.show_inspector {
-            egui::SidePanel::right("right_telemetry")
-                .exact_width(240.0)
+            egui::SidePanel::right("inspector")
+                .exact_width(INSPECTOR_W)
                 .resizable(false)
+                .frame(egui::Frame::new().fill(BG_PANEL))
                 .show(ctx, |ui| {
-                    draw_right_telemetry(
-                        ui,
-                        baseline_report,
-                        baseline_label,
-                        self.current_report.as_ref(),
-                        ssim_label,
-                        cumulative_ssim2,
-                        self.history.cursor() == 0,
+                    theme::panel_header(ui, "Inspector");
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::same(16))
+                        .show(ui, |ui| {
+                            draw_right_telemetry(
+                                ui,
+                                baseline_report,
+                                baseline_label,
+                                self.current_report.as_ref(),
+                                cumulative_ssim2,
+                                self.history.cursor() == 0,
+                            );
+                        });
+                    let rect = ui.max_rect();
+                    ui.painter().vline(
+                        rect.left() + 0.5,
+                        rect.y_range(),
+                        egui::Stroke::new(1.0_f32, LINE),
                     );
                 });
         }
 
-        // Central Canvas
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.canvas.split_compare, "Split");
-                if self.canvas.split_compare && self.history.current().is_some() {
-                    ui.separator();
-                    ui.label("Compare");
-                    ui.selectable_value(
-                        &mut self.compare_target,
-                        CompareTarget::Previous,
-                        "Previous",
-                    );
-                    ui.selectable_value(
-                        &mut self.compare_target,
-                        CompareTarget::Original,
-                        "Original",
-                    );
-                }
-                ui.separator();
-                ui.checkbox(&mut self.canvas.pixel_peep, "Peep");
-                ui.checkbox(&mut self.canvas.show_dct_grid, "8×8 Grid");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button(format!("{:.0}%", self.canvas.zoom * 100.0))
-                        .on_hover_text("Reset zoom")
-                        .clicked()
-                    {
-                        self.canvas.reset_view();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG_PANEL))
+            .show(ctx, |ui| {
+                let bar = egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(16, 0))
+                    .show(ui, |ui| {
+                        egui::Sides::new().height(HEADER_H).show(
+                            ui,
+                            |ui| {
+                                let mut action = ViewAction::None;
+                                if theme::toggle(ui, self.canvas.split_compare, "Split").clicked() {
+                                    action = ViewAction::ToggleSplit;
+                                }
+                                if self.canvas.split_compare && !self.history.is_empty() {
+                                    if theme::toggle(
+                                        ui,
+                                        matches!(self.compare_target, CompareTarget::Previous),
+                                        "Previous",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = ViewAction::ComparePrevious;
+                                    }
+                                    if theme::toggle(
+                                        ui,
+                                        matches!(self.compare_target, CompareTarget::Original),
+                                        "Original",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = ViewAction::CompareOriginal;
+                                    }
+                                }
+                                if theme::toggle(ui, self.canvas.pixel_peep, "Peep").clicked() {
+                                    action = ViewAction::TogglePeep;
+                                }
+                                if theme::toggle(ui, self.canvas.show_dct_grid, "Grid").clicked() {
+                                    action = ViewAction::ToggleGrid;
+                                }
+                                action
+                            },
+                            |ui| {
+                                if ui
+                                    .button(format!("{:.0}%", self.canvas.zoom * 100.0))
+                                    .on_hover_text("Reset zoom")
+                                    .clicked()
+                                {
+                                    ViewAction::ResetZoom
+                                } else {
+                                    ViewAction::None
+                                }
+                            },
+                        )
+                    });
+                let (left_action, right_action) = bar.inner;
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    bar.response.rect.bottom() - 0.5,
+                    egui::Stroke::new(1.0_f32, LINE),
+                );
+
+                match left_action {
+                    ViewAction::ToggleSplit => {
+                        self.canvas.split_compare = !self.canvas.split_compare;
                     }
-                });
+                    ViewAction::ComparePrevious => {
+                        self.compare_target = CompareTarget::Previous;
+                    }
+                    ViewAction::CompareOriginal => {
+                        self.compare_target = CompareTarget::Original;
+                    }
+                    ViewAction::TogglePeep => {
+                        self.canvas.pixel_peep = !self.canvas.pixel_peep;
+                    }
+                    ViewAction::ToggleGrid => {
+                        self.canvas.show_dct_grid = !self.canvas.show_dct_grid;
+                    }
+                    _ => {}
+                }
+                if matches!(right_action, ViewAction::ResetZoom) {
+                    self.canvas.reset_view();
+                }
+
+                if self.compare_target != self.last_compare_target {
+                    self.last_compare_target = self.compare_target;
+                    self.sync_view_to_cursor(ctx);
+                }
+
+                self.canvas.draw(
+                    ui,
+                    self.compare_tex.as_ref().or(self.original_tex.as_ref()),
+                    self.processed_tex.as_ref(),
+                    left_tag,
+                    right_tag,
+                );
             });
-            ui.separator();
 
-            if self.compare_target != self.last_compare_target {
-                self.last_compare_target = self.compare_target;
-                self.sync_view_to_cursor(ctx);
-            }
-
-            self.canvas.draw(
-                ui,
-                self.compare_tex.as_ref().or(self.original_tex.as_ref()),
-                self.processed_tex.as_ref(),
-                left_tag,
-                right_tag,
-            );
-        });
+        if self.canvas.pixel_peep != self.last_pixel_peep {
+            self.last_pixel_peep = self.canvas.pixel_peep;
+            self.refresh_textures(ctx);
+        }
 
         if self.confirm_clear {
             let modal = egui::Modal::new(egui::Id::new("clear_image_modal")).show(ctx, |ui| {
-                ui.set_min_width(340.0);
-                ui.heading("Clear image?");
+                ui.set_min_width(320.0);
+                ui.label(
+                    egui::RichText::new("Clear image?")
+                        .size(FS)
+                        .family(theme::medium_family())
+                        .color(TEXT),
+                );
                 ui.add_space(6.0);
-                ui.label("This discards the loaded image and every generated stage.");
+                ui.label(theme::dim(
+                    "This discards the loaded image and every generated stage.",
+                ));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
@@ -1354,8 +1612,7 @@ impl eframe::App for CrustApp {
                     }
                     if ui
                         .add(egui::Button::new(
-                            egui::RichText::new("Clear image")
-                                .color(egui::Color32::from_rgb(255, 128, 118)),
+                            egui::RichText::new("Clear image").color(DANGER),
                         ))
                         .clicked()
                     {
@@ -1371,7 +1628,12 @@ impl eframe::App for CrustApp {
 
         self.ui_frames = self.ui_frames.saturating_add(1);
         if let Some(path) = self.ui_screenshot_path.clone() {
-            if !self.ui_screenshot_requested && self.ui_frames >= 3 {
+            let ready = if self.ui_screenshot_after_run {
+                !self.busy && !self.history.is_empty()
+            } else {
+                self.ui_frames >= 3
+            };
+            if !self.ui_screenshot_requested && ready {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
                 self.ui_screenshot_requested = true;
             }
@@ -1391,8 +1653,15 @@ impl eframe::App for CrustApp {
                 match image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
                 {
                     Ok(()) => {
-                        self.status_message = format!("UI screenshot saved to {}", path.display());
+                        let name = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("screenshot.png");
+                        self.status_message = format!("UI screenshot saved to {}", name);
                         self.ui_screenshot_path = None;
+                        if self.ui_exit_after_screenshot {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                     Err(e) => {
                         self.status_message = format!("UI screenshot failed: {}", e);
@@ -1404,9 +1673,16 @@ impl eframe::App for CrustApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let inner_size = std::env::var("CRUST_UI_SIZE")
+        .ok()
+        .and_then(|raw| {
+            let (w, h) = raw.split_once('x')?;
+            Some([w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?])
+        })
+        .unwrap_or([1280.0, 820.0]);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 820.0])
+            .with_inner_size(inner_size)
             .with_min_inner_size([920.0, 600.0])
             .with_drag_and_drop(true)
             .with_icon(Arc::new(build_app_icon()))

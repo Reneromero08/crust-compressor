@@ -104,8 +104,13 @@ impl OpStack {
         self.ops.len()
     }
 
-    pub fn applied(&self) -> &[HistoryOp] {
-        &self.ops[..self.cursor]
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// Every op in the stack, including redoable ops past the cursor.
+    pub fn all(&self) -> &[HistoryOp] {
+        &self.ops
     }
 
     pub fn current(&self) -> Option<&HistoryOp> {

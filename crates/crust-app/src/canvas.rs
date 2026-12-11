@@ -1,4 +1,6 @@
-use egui::{Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+use egui::{Color32, FontFamily, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+
+use crate::theme;
 
 pub struct CanvasState {
     pub zoom: f32,
@@ -44,16 +46,16 @@ impl CanvasState {
         let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(18, 19, 23));
+        painter.rect_filled(rect, 0.0, theme::BG_CANVAS);
 
         let active_tex = processed_tex.or(compare_tex);
         let Some(display_tex) = active_tex else {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Drop an image here or click Open Image",
-                egui::FontId::proportional(18.0),
-                Color32::from_gray(145),
+                "Drop an image or click Open",
+                FontId::new(theme::FS, FontFamily::Proportional),
+                theme::TEXT_DIM,
             );
             return;
         };
@@ -73,7 +75,7 @@ impl CanvasState {
         let fit_scale = (rect.width() / tex_size.x)
             .min(rect.height() / tex_size.y)
             .min(1.0)
-            * 0.97;
+            * 0.96;
         let scaled_size = tex_size * fit_scale * self.zoom;
         let img_center = rect.center() + self.pan;
         let img_rect = Rect::from_center_size(img_center, scaled_size);
@@ -90,9 +92,6 @@ impl CanvasState {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        // Latch the drag mode on press. Previously this was re-evaluated every
-        // frame, so dragging the divider near an edge (or slipping off it) fell
-        // through to image panning and moved the canvas instead.
         if response.drag_started() {
             self.dragging_split = can_split
                 && response
@@ -139,21 +138,21 @@ impl CanvasState {
                         Pos2::new(split_x, img_rect.top()),
                         Pos2::new(split_x, img_rect.bottom()),
                     ],
-                    Stroke::new(2.0_f32, Color32::from_rgb(255, 195, 70)),
+                    Stroke::new(2.0_f32, theme::ACCENT),
                 );
                 painter.text(
                     Pos2::new(img_rect.left() + 8.0, img_rect.top() + 8.0),
                     egui::Align2::LEFT_TOP,
                     left_label,
-                    egui::FontId::monospace(11.0),
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 210),
+                    FontId::new(theme::FS, FontFamily::Proportional),
+                    theme::TEXT_DIM,
                 );
                 painter.text(
                     Pos2::new(img_rect.right() - 8.0, img_rect.top() + 8.0),
                     egui::Align2::RIGHT_TOP,
                     right_label,
-                    egui::FontId::monospace(11.0),
-                    Color32::from_rgba_unmultiplied(255, 210, 90, 230),
+                    FontId::new(theme::FS, FontFamily::Proportional),
+                    theme::TEXT,
                 );
             } else {
                 painter.image(display_tex.id(), img_rect, full_uv, Color32::WHITE);
@@ -166,8 +165,10 @@ impl CanvasState {
             let px_step_x = (img_rect.width() / tex_size.x) * 8.0;
             let px_step_y = (img_rect.height() / tex_size.y) * 8.0;
             if px_step_x >= 4.0 && px_step_y >= 4.0 {
-                let grid_stroke =
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(90, 220, 255, 55));
+                let grid_stroke = Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_unmultiplied(0x55, 0x55, 0x55, 130),
+                );
                 let mut x = img_rect.left() + px_step_x;
                 while x < img_rect.right() {
                     if x >= rect.left() && x <= rect.right() {
@@ -196,13 +197,5 @@ impl CanvasState {
                 }
             }
         }
-
-        painter.text(
-            Pos2::new(rect.right() - 10.0, rect.bottom() - 8.0),
-            egui::Align2::RIGHT_BOTTOM,
-            format!("{:.0}%", self.zoom * 100.0),
-            egui::FontId::monospace(11.0),
-            Color32::from_gray(170),
-        );
     }
 }
